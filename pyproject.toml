@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pragmatik"
+version = "0.1.0"
+description = "Distributed inference and custom Metal kernels for Mac Studio clusters"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dependencies = []
+
+[project.optional-dependencies]
+ergo = ["mlx==0.32.4", "numpy", "tokenizers==0.23.3", "jinja2==3.1.6"]
+ernie = ["mlx==0.32.4", "numpy", "tokenizers", "jsonschema"]
+
+[project.scripts]
+pragmatik = "hexa.__main__:main"
+hexa = "hexa.__main__:main"
+ernie-cluster = "hexa.ernie.cluster:main"
+
+[tool.setuptools]
+license-files = ["LICENSE", "NOTICE", "licenses/*.txt"]
+
+[tool.setuptools.packages.find]
+include = ["hexa", "hexa.*"]
+
+[tool.setuptools.package-data]
+"hexa.ernie" = ["config.json", "ane_pack.c", "ssh"]
+
+[tool.setuptools.data-files]
+"share/pragmatik/hexa" = ["hexa/__init__.py", "hexa/comm.py"]
+"share/pragmatik/hexa/ernie" = ["hexa/ernie/__init__.py", "hexa/ernie/ane_pack.c", "hexa/ernie/ane_packing.py", "hexa/ernie/kernels.py", "hexa/ernie/st.py"]
+"share/pragmatik/native/ergo_decode" = ["native/ergo_decode/Cargo.lock", "native/ergo_decode/Cargo.toml"]
+"share/pragmatik/native/ergo_decode/src" = ["native/ergo_decode/src/lib.rs", "native/ergo_decode/src/stream.rs"]
+"share/pragmatik/scripts/ergo" = ["scripts/ergo/ane_runtime.py", "scripts/ergo/batched.py", "scripts/ergo/bench-cases.json", "scripts/ergo/build-native.sh", "scripts/ergo/chat_protocol.py", "scripts/ergo/deploy_draft_head.py", "scripts/ergo/deploy_tp.py", "scripts/ergo/dspark.py", "scripts/ergo/fused.py", "scripts/ergo/kernels.py", "scripts/ergo/launch_tp.py", "scripts/ergo/native_decode.py", "scripts/ergo/parallel.py", "scripts/ergo/rdma-ipv6-worker", "scripts/ergo/revision.py", "scripts/ergo/sampling.py", "scripts/ergo/serve_ergo.py", "scripts/ergo/serving_policy.py", "scripts/ergo/target.py", "scripts/ergo/tp_bench.py"]
+"share/pragmatik/scripts/ergo/jaccl" = ["scripts/ergo/jaccl/build.sh", "scripts/ergo/jaccl/coalesced-stripes.patch", "scripts/ergo/jaccl/link-local.patch", "scripts/ergo/jaccl/verified-latency.patch"]
+"share/pragmatik/scripts/ernie" = ["scripts/ernie/ssh"]
+
+"share/pragmatik/skills/pragmatik-model-port" = ["skills/pragmatik-model-port/SKILL.md"]
+"share/pragmatik/skills/pragmatik-model-port/agents" = ["skills/pragmatik-model-port/agents/openai.yaml"]

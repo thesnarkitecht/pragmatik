@@ -1,0 +1,132 @@
+--- a/jaccl/mesh.cpp
++++ b/jaccl/mesh.cpp
+@@ -1,6 +1,13 @@
+ // Copyright © 2026 Apple Inc.
+ 
++#include <atomic>
+ #include "jaccl/mesh.h"
++
++// Changed only between requests. The collective worker thread reads one flag.
++static std::atomic<bool> optimized_sums{true};
++extern "C" void ergo_rdma_set_profile(int optimized) {
++  optimized_sums.store(optimized != 0, std::memory_order_relaxed);
++}
+ #include "jaccl/reduction_ops.h"
+ #include "jaccl/types.h"
+ 
+@@ -244,6 +251,19 @@
+   auto out_ptr = static_cast<T*>(output);
+   int64_t count = n_bytes / sizeof(T);
+   split_wires(n_bytes, count, [&](int w, int64_t offset, int64_t n) {
++    if constexpr (std::is_same_v<T, float> && std::is_same_v<ReduceOp, SumOp<float>>) {
++      if (size_ == 6 && n > 0 && optimized_sums.load(std::memory_order_relaxed)) {
++        if (n * sizeof(T) >= 128 * 1024) {
++          meshes_[w].ordered_striped_reduce(in_ptr + offset, out_ptr + offset, n, reduce_op);
++          return;
++        }
++        const auto [sz, capacity] = buffer_size_from_message(n * sizeof(T));
++        if (n * sizeof(T) <= capacity) {
++          meshes_[w].small_sum_six(in_ptr + offset, out_ptr + offset, n, sz);
++          return;
++        }
++      }
++    }
+     if (size_ > 2 && size_ != 6 && n * sizeof(T) > 32 * 1024) {
+       // Large messages are bandwidth bound so use the reduce scatter + all
+       // gather path which moves size_x less data per link than the fully
+--- a/jaccl/mesh_impl.h
++++ b/jaccl/mesh_impl.h
+@@ -199,6 +199,67 @@
+       ibv_wc wc[WC_NUM];
+       int n = poll(connections_, WC_NUM, wc);
+       in_flight -= n;
++    }
++  }
++
++  // Single exchange using the registered send tile as our local contribution.
++  // Traverse all six contributions together to write each FP32 result once.
++  void small_sum_six(const float* in, float* out, int64_t count, int sz) {
++    post_recv_all(sz, 0);
++    auto* own = send_buffer(sz, 0).begin<float>();
++    std::copy_n(in, count, own);
++    post_send_all(sz, 0);
++    wait_for_exchange();
++    const float* src[6];
++    for (int peer = 0; peer < 6; ++peer) {
++      src[peer] = peer == rank_ ? own : recv_buffer(sz, 0, peer).begin<float>();
++    }
++    for (int64_t i = 0; i < count; ++i) {
++      out[i] = ((((src[0][i] + src[1][i]) + src[2][i]) + src[3][i]) + src[4][i]) + src[5][i];
++    }
++  }
++
++  // Send each peer only its contiguous shard, sum each shard in rank order
++  // and distribute the reduced values. Complete a phase before reusing a slot.
++  template <typename T, typename ReduceOp>
++  void ordered_striped_reduce(const T* in, T* out, int64_t count, ReduceOp op) {
++    const int64_t shard = (count + size_ - 1) / size_;
++    for (int64_t offset = 0; offset < shard;) {
++      auto [sz, bytes] = buffer_size_from_message((shard - offset) * sizeof(T));
++      const int64_t elements = std::min<int64_t>(shard - offset, bytes / sizeof(T));
++      auto position = [&](int peer) { return std::min(count, peer * shard + offset); };
++      auto length = [&](int peer) {
++        return std::min(elements, count - position(peer));
++      };
++      auto* own = send_buffer(sz, 0).begin<T>();
++      std::copy_n(in + position(rank_), length(rank_), own);
++      scatter_post_recv_all(sz, 0);
++      for (int peer = 0; peer < size_; ++peer) {
++        if (peer != rank_) {
++          std::copy_n(in + position(peer), length(peer), scatter_send_buffer(sz, 0, peer).begin<T>());
++        }
++      }
++      scatter_post_send_all(sz, 0);
++      wait_for_exchange();
++      T* result = out + position(rank_);
++      for (int peer = 0; peer < size_; ++peer) {
++        const T* contribution = (peer == rank_) ? own : scatter_recv_buffer(sz, 0, peer).begin<T>();
++        if (peer == 0) {
++          std::copy_n(contribution, length(rank_), result);
++        } else {
++          op(contribution, result, length(rank_));
++        }
++      }
++      post_recv_all(sz, 0);
++      std::copy_n(result, length(rank_), own);
++      post_send_all(sz, 0);
++      wait_for_exchange();
++      for (int peer = 0; peer < size_; ++peer) {
++        if (peer != rank_) {
++          std::copy_n(recv_buffer(sz, 0, peer).begin<T>(), length(peer), out + position(peer));
++        }
++      }
++      offset += elements;
+     }
+   }
+ 
+@@ -553,6 +614,25 @@
+   }
+ 
+  private:
++  void wait_for_exchange() {
++    constexpr int capacity = 2 * MESH_MAX_PEERS;
++    int remaining = 2 * (size_ - 1);
++    while (remaining > 0) {
++      ibv_wc completions[capacity];
++      int n = poll(connections_, remaining, completions);
++      if (n < 0) {
++        throw std::runtime_error("[jaccl] Could not poll the striped exchange");
++      }
++      for (int i = 0; i < n; ++i) {
++        if (completions[i].status != IBV_WC_SUCCESS) {
++          throw std::runtime_error("[jaccl] Striped exchange failed, status " +
++                                   std::to_string(completions[i].status));
++        }
++      }
++      remaining -= n;
++    }
++  }
++
+   void send_to(int sz, int rank, int buff) {
+     connections_[rank].post_send(
+         send_buffer(sz, buff), SEND_WR << 16 | buff << 8 | rank);

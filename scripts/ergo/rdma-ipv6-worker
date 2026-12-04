@@ -1,0 +1,13 @@
+#!/bin/sh
+# Select the side-by-side JACCL build only for this worker process.
+set -eu
+libdir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+test -r "$libdir/libjaccl.dylib"
+export DYLD_LIBRARY_PATH="$libdir"
+# GPU or Thunderbolt activity alone does not prevent a Mac in dark wake from sleeping.
+# Wake once, then hold idle and AC system-sleep assertions only for this worker PID.
+/usr/bin/caffeinate -u -t 2 >/dev/null 2>&1 &
+/usr/bin/caffeinate -is -w "$$" >/dev/null 2>&1 &
+ERGO_SLEEP_GUARD_PID=$!
+export ERGO_SLEEP_GUARD_PID
+exec "$HOME/hexa-venv/bin/python" "$@"

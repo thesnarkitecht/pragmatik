@@ -1,0 +1,65 @@
+--- a/jaccl/rdma.h
++++ b/jaccl/rdma.h
+@@ -158,7 +158,8 @@
+   ibv_pd* protection_domain;
+   ibv_cq* completion_queue;
+   ibv_qp* queue_pair;
+-  Destination src; // holds the local information
++  Destination src;
++  int source_gid_index_ = 0; // holds the local information
+ 
+   Connection(ibv_context* ctx_);
+   Connection(Connection&& c);
+--- a/jaccl/rdma.cpp
++++ b/jaccl/rdma.cpp
+@@ -123,6 +123,7 @@
+   std::swap(completion_queue, c.completion_queue);
+   std::swap(queue_pair, c.queue_pair);
+   std::swap(src, c.src);
++  std::swap(source_gid_index_, c.source_gid_index_);
+ }
+ 
+ Connection::~Connection() {
+@@ -193,8 +194,8 @@
+   for (int i = 0; i < port_attr.gid_tbl_len; i++) {
+     ibv_gid tmp;
+     if (ibv().query_gid(ctx, 1, i, &tmp) == 0) {
+-      if (*(uint64_t*)&tmp.raw[0] == 0 && *(uint16_t*)&tmp.raw[8] == 0 &&
+-          *(uint16_t*)&tmp.raw[10] == 0xffff) {
++      if (tmp.raw[0] == 0xfe && (tmp.raw[1] & 0xc0) == 0x80) {
++        source_gid_index_ = i;
+         gid = tmp;
+         found_gid = true;
+         break;
+@@ -205,10 +206,7 @@
+   // Fail here rather than hand an unset GID to the queue pair.
+   if (!found_gid) {
+     std::ostringstream msg;
+-    msg << "[jaccl] No IPv4-mapped GID for this device. Thunderbolt RDMA ports "
+-        << "only publish one once the interface has an IPv4 address; assign a "
+-        << "link-local address to it, for example: ifconfig <interface> inet "
+-        << "169.254.0.1 netmask 255.255.0.0 alias";
++    msg << "[jaccl] No link-local IPv6 GID on this RDMA port";
+     throw std::runtime_error(msg.str());
+   }
+ 
+@@ -255,7 +253,7 @@
+     attr.ah_attr.is_global = 1;
+     attr.ah_attr.grh.hop_limit = 1;
+     attr.ah_attr.grh.dgid = dst.global_identifier;
+-    attr.ah_attr.grh.sgid_index = 1;
++    attr.ah_attr.grh.sgid_index = source_gid_index_;
+   }
+ 
+   int mask = IBV_QP_STATE | IBV_QP_AV | IBV_QP_PATH_MTU | IBV_QP_DEST_QPN |
+--- a/jaccl/mesh.cpp
++++ b/jaccl/mesh.cpp
+@@ -244,7 +244,7 @@
+   auto out_ptr = static_cast<T*>(output);
+   int64_t count = n_bytes / sizeof(T);
+   split_wires(n_bytes, count, [&](int w, int64_t offset, int64_t n) {
+-    if (size_ > 2 && n * sizeof(T) > 32 * 1024) {
++    if (size_ > 2 && size_ != 6 && n * sizeof(T) > 32 * 1024) {
+       // Large messages are bandwidth bound so use the reduce scatter + all
+       // gather path which moves size_x less data per link than the fully
+       // connected all_reduce.

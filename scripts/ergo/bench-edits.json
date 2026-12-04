@@ -1,0 +1,14 @@
+[
+  {
+    "name": "cache_limit",
+    "chat": "Change the default limit from 64 to 96. Preserve all other behavior. Return only the complete corrected Python function.\n\ndef cache_put(cache, order, key, value, limit=64):\n    if key in cache:\n        order.remove(key)\n    cache[key] = value\n    order.append(key)\n    while len(order) > limit:\n        oldest = order.pop(0)\n        del cache[oldest]\n    return cache\n",
+    "expected": "def cache_put(cache, order, key, value, limit=96):\n    if key in cache:\n        order.remove(key)\n    cache[key] = value\n    order.append(key)\n    while len(order) > limit:\n        oldest = order.pop(0)\n        del cache[oldest]\n    return cache\n",
+    "max_tokens": 200
+  },
+  {
+    "name": "intervals",
+    "chat": "Use a strict comparison at the overlap test so touching intervals stay separate. Preserve all other behavior. Return only the complete corrected Python function.\n\ndef merge_intervals(intervals):\n    ordered = sorted(intervals)\n    merged = []\n    for start, end in ordered:\n        if merged and start <= merged[-1][1]:\n            previous_start, previous_end = merged[-1]\n            merged[-1] = (previous_start, max(previous_end, end))\n        else:\n            merged.append((start, end))\n    return merged\n",
+    "expected": "def merge_intervals(intervals):\n    ordered = sorted(intervals)\n    merged = []\n    for start, end in ordered:\n        if merged and start < merged[-1][1]:\n            previous_start, previous_end = merged[-1]\n            merged[-1] = (previous_start, max(previous_end, end))\n        else:\n            merged.append((start, end))\n    return merged\n",
+    "max_tokens": 200
+  }
+]

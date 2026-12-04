@@ -1,0 +1,24 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+.DS_Store
+scripts/cluster.env
+native/mailbox_ping/mailbox_ping
+native/mailbox_ping/*.metallib
+native/mailbox_ping/*.air
+
+/local-data/
+
+/native/ergo_decode/target/
+/native/ergo_bench/target/
+
+# Local deployment configuration and model artifacts
+.env
+.env.*
+hostfiles/
+*.safetensors
+*.pem
+*.key

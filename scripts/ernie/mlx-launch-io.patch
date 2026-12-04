@@ -1,0 +1,24 @@
+--- a/mlx/_distributed_utils/launch.py
++++ b/mlx/_distributed_utils/launch.py
+@@ -200,5 +200,5 @@
+             except QueueEmpty:
+                 pass
+-            rlist, wlist, _ = select(to_read, to_write, [], 0 if exited else 1.0)
++            rlist, wlist, _ = select(to_read, to_write if stdin_buffer else [], [], 0 if exited else 0.1)
+             for fd in rlist:
+                 is_stdout = fd == p.stdout.fileno()
+@@ -261,9 +261,13 @@
+     os.set_blocking(sys.stdout.fileno(), True)
+     os.set_blocking(sys.stderr.fileno(), True)
++    input_fds = [sys.stdin.fileno()]
+     while not stop or any(not q.empty() for q in chain(stdout_queues, stderr_queues)):
+         # Broadcast user input to the jobs
+-        rlist, _, _ = select([sys.stdin.fileno()], [], [], 0.1)
++        rlist, _, _ = select(input_fds, [], [], 0.1)
+         for fd in rlist:
+             stdin_buffer = os.read(fd, 8192)
++            if not stdin_buffer:
++                input_fds.clear()
++                continue
+             for q in stdin_queues:
+                 q.put(stdin_buffer)

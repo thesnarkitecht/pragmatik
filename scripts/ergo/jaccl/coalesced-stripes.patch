@@ -1,0 +1,205 @@
+--- a/jaccl/mesh.cpp
++++ b/jaccl/mesh.cpp
+@@ -4,9 +4,10 @@
+ #include "jaccl/mesh.h"
+ 
+ // Changed only between requests. The collective worker thread reads one flag.
+-static std::atomic<bool> optimized_sums{true};
++static std::atomic<int> sum_profile{1};
++extern "C" int ergo_rdma_protocol_version() { return 2; }
+ extern "C" void ergo_rdma_set_profile(int optimized) {
+-  optimized_sums.store(optimized != 0, std::memory_order_relaxed);
++  sum_profile.store(optimized, std::memory_order_relaxed);
+ }
+ #include "jaccl/reduction_ops.h"
+ #include "jaccl/types.h"
+@@ -252,9 +253,12 @@
+   int64_t count = n_bytes / sizeof(T);
+   split_wires(n_bytes, count, [&](int w, int64_t offset, int64_t n) {
+     if constexpr (std::is_same_v<T, float> && std::is_same_v<ReduceOp, SumOp<float>>) {
+-      if (size_ == 6 && n > 0 && optimized_sums.load(std::memory_order_relaxed)) {
++      const int profile = sum_profile.load(std::memory_order_relaxed);
++      if (size_ == 6 && n > 0 && profile) {
+         if (n * sizeof(T) >= 128 * 1024) {
+-          meshes_[w].ordered_striped_reduce(in_ptr + offset, out_ptr + offset, n, reduce_op);
++          const size_t payload = n * sizeof(T);
++          const bool coalesce = profile == 2 && payload <= 512 * 1024 && std::has_single_bit(payload);
++          meshes_[w].ordered_striped_reduce(in_ptr + offset, out_ptr + offset, n, reduce_op, coalesce);
+           return;
+         }
+         const auto [sz, capacity] = buffer_size_from_message(n * sizeof(T));
+--- a/jaccl/mesh_impl.h
++++ b/jaccl/mesh_impl.h
+@@ -2,6 +2,7 @@
+ 
+ #pragma once
+ 
++#include <bit>
+ #include <memory>
+ #include <span>
+ 
+@@ -222,24 +223,30 @@
+   // Send each peer only its contiguous shard, sum each shard in rank order
+   // and distribute the reduced values. Complete a phase before reusing a slot.
+   template <typename T, typename ReduceOp>
+-  void ordered_striped_reduce(const T* in, T* out, int64_t count, ReduceOp op) {
++  void ordered_striped_reduce(const T* in, T* out, int64_t count, ReduceOp op, bool coalesce) {
+     const int64_t shard = (count + size_ - 1) / size_;
+     for (int64_t offset = 0; offset < shard;) {
+-      auto [sz, bytes] = buffer_size_from_message((shard - offset) * sizeof(T));
++      // A registration can carry a smaller transfer. Reserve a tile large
++      // enough for the shard tail so it needs only one scatter and gather.
++      const uint64_t remaining = std::min<uint64_t>((shard - offset) * sizeof(T), MAX_BUFFER_SIZE);
++      const auto [sz, bytes] = buffer_size_from_message(coalesce ? std::bit_ceil(remaining) : remaining);
+       const int64_t elements = std::min<int64_t>(shard - offset, bytes / sizeof(T));
++      const uint32_t length_bytes = coalesce ? elements * sizeof(T) : 0;
+       auto position = [&](int peer) { return std::min(count, peer * shard + offset); };
+       auto length = [&](int peer) {
+         return std::min(elements, count - position(peer));
+       };
+       auto* own = send_buffer(sz, 0).begin<T>();
+       std::copy_n(in + position(rank_), length(rank_), own);
+-      scatter_post_recv_all(sz, 0);
++      scatter_post_recv_all(sz, 0, length_bytes);
+       for (int peer = 0; peer < size_; ++peer) {
+         if (peer != rank_) {
+-          std::copy_n(in + position(peer), length(peer), scatter_send_buffer(sz, 0, peer).begin<T>());
+-        }
+-      }
+-      scatter_post_send_all(sz, 0);
++          auto* tile = scatter_send_buffer(sz, 0, peer).begin<T>();
++          std::copy_n(in + position(peer), length(peer), tile);
++          std::fill(tile + length(peer), tile + elements, T{});
++        }
++      }
++      scatter_post_send_all(sz, 0, length_bytes);
+       wait_for_exchange();
+       T* result = out + position(rank_);
+       for (int peer = 0; peer < size_; ++peer) {
+@@ -250,9 +257,10 @@
+           op(contribution, result, length(rank_));
+         }
+       }
+-      post_recv_all(sz, 0);
++      post_recv_all(sz, 0, length_bytes);
+       std::copy_n(result, length(rank_), own);
+-      post_send_all(sz, 0);
++      std::fill(own + length(rank_), own + elements, T{});
++      post_send_all(sz, 0, length_bytes);
+       wait_for_exchange();
+       for (int peer = 0; peer < size_; ++peer) {
+         if (peer != rank_) {
+@@ -651,25 +659,25 @@
+     return buffers_[sz * NUM_BUFFERS * size_ + buff * size_ + rank];
+   }
+ 
+-  void post_send_all(int sz, int buff) {
++  void post_send_all(int sz, int buff, uint32_t bytes = 0) {
+     auto& b = send_buffer(sz, buff);
+     int wr_id = SEND_WR << 16 | buff << 8;
+     for (int i = 0; i < size_; i++) {
+       if (i == rank_) {
+         continue;
+       }
+-      connections_[i].post_send(b, wr_id | i);
+-    }
+-  }
+-
+-  void post_recv_all(int sz, int buff) {
++      connections_[i].post_send(b, wr_id | i, bytes);
++    }
++  }
++
++  void post_recv_all(int sz, int buff, uint32_t bytes = 0) {
+     int b = sz * NUM_BUFFERS * size_ + buff * size_;
+     int wr_id = RECV_WR << 16 | buff << 8;
+     for (int i = 0; i < size_; i++) {
+       if (i == rank_) {
+         continue;
+       }
+-      connections_[i].post_recv(buffers_[b + i], wr_id | i);
++      connections_[i].post_recv(buffers_[b + i], wr_id | i, bytes);
+     }
+   }
+ 
+@@ -686,31 +694,31 @@
+         [sz * NUM_BUFFERS * 2 * size_ + buff * 2 * size_ + size_ + peer];
+   }
+ 
+-  void scatter_send_to(int sz, int rank, int buff) {
++  void scatter_send_to(int sz, int rank, int buff, uint32_t bytes = 0) {
+     connections_[rank].post_send(
+-        scatter_send_buffer(sz, buff, rank), SEND_WR << 16 | buff << 8 | rank);
+-  }
+-
+-  void scatter_recv_from(int sz, int rank, int buff) {
++        scatter_send_buffer(sz, buff, rank), SEND_WR << 16 | buff << 8 | rank, bytes);
++  }
++
++  void scatter_recv_from(int sz, int rank, int buff, uint32_t bytes = 0) {
+     connections_[rank].post_recv(
+-        scatter_recv_buffer(sz, buff, rank), RECV_WR << 16 | buff << 8 | rank);
+-  }
+-
+-  void scatter_post_send_all(int sz, int buff) {
++        scatter_recv_buffer(sz, buff, rank), RECV_WR << 16 | buff << 8 | rank, bytes);
++  }
++
++  void scatter_post_send_all(int sz, int buff, uint32_t bytes = 0) {
+     for (int i = 0; i < size_; i++) {
+       if (i == rank_) {
+         continue;
+       }
+-      scatter_send_to(sz, i, buff);
+-    }
+-  }
+-
+-  void scatter_post_recv_all(int sz, int buff) {
++      scatter_send_to(sz, i, buff, bytes);
++    }
++  }
++
++  void scatter_post_recv_all(int sz, int buff, uint32_t bytes = 0) {
+     for (int i = 0; i < size_; i++) {
+       if (i == rank_) {
+         continue;
+       }
+-      scatter_recv_from(sz, i, buff);
++      scatter_recv_from(sz, i, buff, bytes);
+     }
+   }
+ 
+--- a/jaccl/rdma.h
++++ b/jaccl/rdma.h
+@@ -177,10 +177,14 @@
+   void queue_pair_rtr(const Destination& dst);
+   void queue_pair_rts();
+ 
+-  void post_send(const SharedBuffer& buff, uint64_t work_request_id) {
++  void post_send(const SharedBuffer& buff, uint64_t work_request_id, uint32_t length = 0) {
+     ibv_send_wr work_request, *bad_work_request;
+ 
+     auto entry = buff.to_scatter_gather_entry(protection_domain);
++    if (length) {
++      if (length > entry.length) throw std::invalid_argument("RDMA length exceeds registered buffer");
++      entry.length = length;
++    }
+     work_request.wr_id = work_request_id;
+     work_request.sg_list = &entry;
+     work_request.num_sge = 1;
+@@ -197,10 +201,14 @@
+     }
+   }
+ 
+-  void post_recv(const SharedBuffer& buff, uint64_t work_request_id) {
++  void post_recv(const SharedBuffer& buff, uint64_t work_request_id, uint32_t length = 0) {
+     ibv_recv_wr work_request, *bad_work_request;
+ 
+     auto entry = buff.to_scatter_gather_entry(protection_domain);
++    if (length) {
++      if (length > entry.length) throw std::invalid_argument("RDMA length exceeds registered buffer");
++      entry.length = length;
++    }
+     work_request.wr_id = work_request_id;
+     work_request.sg_list = &entry;
+     work_request.num_sge = 1;

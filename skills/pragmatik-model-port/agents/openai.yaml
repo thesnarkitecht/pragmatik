@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pragmatik Model Port"
+  short_description: "Convert and verify a model for Pragmatik inference"
+  default_prompt: "Use $pragmatik-model-port to port this checkpoint and verify its output on the requested cluster."

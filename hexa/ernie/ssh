@@ -1,0 +1,18 @@
+#!/bin/bash
+# Run rank-zero commands locally when the controller has no SSH server.
+args=("$@"); i=0
+while [ $i -lt ${#args[@]} ]; do
+  a="${args[$i]}"
+  case "$a" in
+    -o|-p|-i|-l|-F|-J) i=$((i+2));;
+    -*) i=$((i+1));;
+    *) break;;
+  esac
+done
+if [ "${args[$i]}" = "127.0.0.1" ]; then
+  exec /bin/bash -c "${args[*]:$((i+1))}"
+fi
+if [ -r "$HOME/ernie-mlx/ssh_config" ]; then
+  exec /usr/bin/ssh -F "$HOME/ernie-mlx/ssh_config" "$@"
+fi
+exec /usr/bin/ssh "$@"
