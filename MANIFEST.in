@@ -1,0 +1,8 @@
+include CONTRIBUTING.md
+include docs/PERFORMANCE.md
+include benchmarks/public/*.jsonl
+include scripts/ergo/bench*.py scripts/ergo/bench*.json scripts/ergo/audit_fresh.py
+recursive-include native/ergo_bench *.rs Cargo.toml Cargo.lock
+recursive-include native/rdma_latency *.h *.cpp *.mm *.py
+prune native/ergo_bench/target
+prune native/ergo_decode/target

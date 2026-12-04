@@ -2,6 +2,8 @@
 
 Pragmatik serves Amazon Ergo and Baidu ERNIE 5.5 Flash on Apple Silicon over Thunderbolt RDMA. It combines custom Metal kernels, tensor-parallel inference and verified speculative decoding behind an OpenAI-compatible HTTP API. The CLI can also talk to independently installed model adapters.
 
+Four and six physical Macs have served both models. Read the measured rates for Python, prompt reuse, and transport latency. [Performance results](docs/PERFORMANCE.md)
+
 ## Chat with a running model
 
 ```sh

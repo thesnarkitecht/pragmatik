@@ -4,7 +4,8 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 import tarfile
 import threading
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -114,6 +115,14 @@ class ErnieSharding(unittest.TestCase):
                 with urlopen(f"http://127.0.0.1:{server.server_port}/v1/models", timeout=3) as response:
                     info = json.load(response)["data"][0]
                 self.assertEqual((info["tensor_parallel_size"], info["max_model_len"]), (6, 65536))
+                for route in ("chat/completions", "completions"):
+                    req = Request(f"http://127.0.0.1:{server.server_port}/v1/{route}",
+                                  data=b'{"model":"another-model"}', headers={"Content-Type":"application/json"})
+                    with self.assertRaises(HTTPError) as rejected:
+                        urlopen(req)
+                    with rejected.exception as response:
+                        self.assertEqual(response.code, 404)
+                        self.assertEqual(json.load(response)["error"]["code"], "model_not_found")
             finally:
                 server.shutdown()
                 thread.join()
