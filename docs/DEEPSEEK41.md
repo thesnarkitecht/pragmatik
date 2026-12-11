@@ -181,6 +181,19 @@ With row sharding, ordinary decoding reached 20.10, 19.97 and 19.79 tok/s on fou
 
 The distributed verifier uses per-position attention because the grouped-attention experiment exceeded a 32-second timeout on a four-rank diagnostic. The per-position path completed that prompt and all 11 test cases on four dedicated GPUs. With all six GPUs dedicated to the release, adaptive decoding reached 32.07 tok/s on the short Python prompt, 29.98 on extraction and 18.74 on prose. These are medians of five requests per task with fresh prompt caches. [Per-case output receipts](../benchmarks/public/deepseek41-verification.jsonl) · [Six-rank HTTP trials](../benchmarks/public/deepseek41-single.jsonl)
 
+### What six ranks accelerate
+
+Holding the attention method and draft width constant, six Studios generated faster than one on all four Python functions. The fastest measured single-request configuration used one Studio with the grouped verifier. The following results are median decode tok/s from five fresh requests per configuration. The two one-Studio profiles alternated on the current server after a warmup. The six-Studio column comes from the earlier dedicated six-rank run. Each used a maximum of three proposals per round. All configurations returned identical token IDs for each function. [Per-request results](../benchmarks/public/deepseek41-ergo-prompts.jsonl)
+
+| Python function | One Studio, per-position attention | Six Studios, per-position attention | One Studio, grouped verifier |
+| --- | ---: | ---: | ---: |
+| Batch count | 26.83 | 27.26 | 34.17 |
+| Unused slots | 26.28 | 27.53 | 33.10 |
+| Block offset | 30.73 | 32.43 | 39.07 |
+| Page index | 26.70 | 28.47 | 34.06 |
+
+The six-rank row layout divides routed-expert projections among the GPUs. Attention, routing, shared experts and drafting run on every rank. Each verified block issues two expert collectives in each of 40 layers. The single-Studio path also groups attention projections, normalization, residual updates and Engram work across candidate positions. The distributed path keeps per-position attention after a four-rank timeout and currently leaves the grouped verifier disabled. The measured rate includes both computation and communication. Attributing a specific share to the interconnect requires per-rank phase timings.
+
 ### Choosing a layout for one active request
 
 The one-Studio deployment was faster on all eight tested workloads. The comparison summed median decode seconds for three short adaptive tasks and four width-three Python functions, plus one fresh 8,175-token adaptive retrieval. Both layouts generated the same token IDs. Generating those answers took 6.46 seconds on one Studio and 7.34 seconds on six, excluding prompt processing. On the 8,175-token task, the single Studio reached its first token in 33.41 s and then generated at 25.00 tok/s. The six-rank server took 68.56 s and generated at 18.04 tok/s. The separate six-rank correctness run passed all 11 stopping, agent and cache-boundary cases. This test measures one active sequence. [Context trials](../benchmarks/public/deepseek41-context.jsonl) · [Python trials](../benchmarks/public/deepseek41-ergo-prompts.jsonl)
