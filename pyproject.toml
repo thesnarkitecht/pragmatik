@@ -31,7 +31,11 @@ include = ["hexa", "hexa.*"]
 "hexa.ernie" = ["config.json", "ane_pack.c", "ssh"]
 
 [tool.setuptools.data-files]
-"share/pragmatik/scripts/deepseek41" = ["scripts/deepseek41/bench.py", "scripts/deepseek41/bench_cluster.py", "scripts/deepseek41/bench_ranks.py", "scripts/deepseek41/worker_guard.py"]
+"share/pragmatik/scripts/deepseek41" = [
+    "scripts/deepseek41/bench.py", "scripts/deepseek41/bench_cluster.py",
+    "scripts/deepseek41/bench_phases.py", "scripts/deepseek41/bench_verifier_layers.py",
+    "scripts/deepseek41/bench_ranks.py", "scripts/deepseek41/worker_guard.py",
+]
 "share/pragmatik/hexa" = ["hexa/__init__.py", "hexa/comm.py"]
 "share/pragmatik/hexa/ernie" = ["hexa/ernie/__init__.py", "hexa/ernie/ane_pack.c", "hexa/ernie/ane_packing.py", "hexa/ernie/kernels.py", "hexa/ernie/st.py"]
 "share/pragmatik/native/ergo_decode" = ["native/ergo_decode/Cargo.lock", "native/ergo_decode/Cargo.toml"]

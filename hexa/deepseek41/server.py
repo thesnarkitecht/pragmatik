@@ -67,6 +67,8 @@ def serve_decoder(decoder, port=8217, *, profile="adaptive", context=100000, ben
                 trial = req.get("benchmark_kernel")
                 if trial is not None and (not benchmark_profiles or trial not in BENCHMARK_PROFILES):
                     raise ValueError("Kernel selection is available only in benchmark mode")
+                if trial == "verified3_phases" and ranks != 1:
+                    raise ValueError("Phase timing requires a single-rank benchmark server")
                 selected = profile if trial is None else trial
                 if "draft_length" in req:
                     width = req["draft_length"]
@@ -131,6 +133,8 @@ def serve_decoder(decoder, port=8217, *, profile="adaptive", context=100000, ben
                 if benchmark_profiles:
                     result["benchmark"] = {"first_s": first-started, "decode_s": end-first, "ids": emitted,
                                            "accepted": decoder.accepted, "proposed": decoder.proposed}
+                    if selected == "verified3_phases":
+                        result["benchmark"]["phase_s"] = decoder.phase_times
                 self.reply(200, result)
             except (BrokenPipeError, ConnectionResetError):
                 return

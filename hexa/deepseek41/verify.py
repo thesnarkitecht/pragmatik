@@ -1,10 +1,12 @@
 """Verify DSpark proposals in layer order while retaining the target's token transitions."""
 import mlx.core as mx
 from mlx_vlm.models.base import LanguageModelOutput
+from mlx_vlm.models.deepseek_v4.hyper_connection import hc_split_sinkhorn
 from mlx_vlm.models.deepseek_v41.fakequant import fake_quant_fp8_ue8m0
 from mlx_vlm.models.deepseek_v41.language import DeepseekV41Cache, hc_expand, make_identity_pre_mix
 
 from .attention import attend_position, finish_attention, prepare_queries
+from .engram import grouped_engram
 from .kernels import head_logits
 from .parallel import RowMoE
 
@@ -27,15 +29,12 @@ def save_position(entry, saved, layer):
         setattr(saved, name, copy_array(getattr(entry, name)))
 
 
-def attention_inputs(layer, h, mix, hashes, mask):
-    if layer.engram is not None:
-        h = layer.engram(h, hashes[:, :, layer.engram.layer_hash_index, :], ~mask)
+def attention_inputs(layer, h, mix):
     pre, post, comb = layer.hc_mixes(h, layer.hc_attn_fn, layer.hc_attn_scale, layer.hc_attn_base)
     return h, pre, post, comb, layer.attn_norm(layer.hc_pre(h, mix))
 
 
-def grouped_positions(attn, frames, entry, snapshots, start, index):
-    inputs = [frame[-1] for frame in frames]
+def grouped_positions(attn, inputs, entry, snapshots, start, index):
     low, query = prepare_queries(attn, inputs)
     positions = []
     for i, (x, saved) in enumerate(zip(inputs, snapshots)):
@@ -45,12 +44,32 @@ def grouped_positions(attn, frames, entry, snapshots, start, index):
     return finish_attention(attn, positions)
 
 
+def block_mixes(layer, h, weight, scale, base):
+    """Group normalization and Sinkhorn while retaining singleton FP32 dot products."""
+    normalized = mx.fast.rms_norm(h.flatten(-2).astype(mx.float32), None, layer.norm_eps)
+    dots = [row @ weight.T for row in mx.split(normalized, h.shape[1], axis=1)]
+    return hc_split_sinkhorn(mx.concatenate(dots, axis=1), scale, base,
+                             layer.hc_mult, layer.hc_sinkhorn_iters, layer.hc_eps)
+
+
+def block_ffn_inputs(layer, h, mixes, entry, snapshots, start, index):
+    count = len(snapshots)
+    pre, post, comb = block_mixes(layer, h, layer.hc_attn_fn, layer.hc_attn_scale, layer.hc_attn_base)
+    x = layer.attn_norm(layer.hc_pre(h, mx.concatenate(mixes, axis=1)))
+    attended = grouped_positions(layer.attn, mx.split(x, count, axis=1), entry, snapshots, start, index)
+    residual = hc_expand(mx.concatenate(attended, axis=1), h, post, comb)
+    mix, post, comb = block_mixes(layer, residual, layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base)
+    vectors = layer.ffn_norm(layer.hc_pre(residual, pre))
+    return mx.split(vectors, count, axis=1), mx.split(mix, count, axis=1), residual, post, comb
+
+
 class VerifiedTarget:
     """Batch independent expert projections and preserve a commit point after every token."""
 
-    def __init__(self, target, grouped_attention=False):
+    def __init__(self, target, grouped_attention=False, group_boundaries=False):
         self.target = target
         self.grouped_attention = grouped_attention
+        self.group_boundaries = group_boundaries
 
     def __getattr__(self, name):
         return getattr(self.target, name)
@@ -83,31 +102,47 @@ class VerifiedTarget:
         wanted = set(capture_layer_ids or ())
         for index, layer in enumerate(model.layers):
             ffn = getattr(layer.ffn, "expert_block", layer.ffn)
-            vectors, routes, scores, residuals, posts, combinations, taps = [], [], [], [], [], [], []
-            if self.grouped_attention:
-                frames = [attention_inputs(layer, *items) for items in zip(hidden, mixes, hashes, masks)]
-                attended = grouped_positions(layer.attn, frames, entry, snapshots, start, index)
-            for i, saved in enumerate(snapshots):
-                if self.grouped_attention:
-                    h, pre, post, comb, _ = frames[i]
-                    value = attended[i]
-                else:
-                    restore_position(entry, saved, start+i)
-                    h, pre, post, comb, x = attention_inputs(layer, hidden[i], mixes[i], hashes[i], masks[i])
-                    value = layer.attn(x, entry)
-                    save_position(entry, saved, index)
+            if self.group_boundaries:
+                h = (grouped_engram(layer.engram, hidden, hashes, masks)
+                     if layer.engram is not None else mx.concatenate(hidden, axis=1))
+                vectors, mixes, residual, post, comb = block_ffn_inputs(
+                    layer, h, mixes, entry, snapshots, start, index)
+                routes, scores = zip(*(ffn.gate(x, mask) for x, mask in zip(vectors, masks)))
                 if index in wanted:
-                    taps.append(h.mean(axis=2))
-                residual = hc_expand(value, h, post, comb)
-                mixes[i], post, comb = layer.hc_mixes(residual, layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base)
-                v = layer.ffn_norm(layer.hc_pre(residual, pre))
-                ids, weights = ffn.gate(v, masks[i])
-                vectors.append(v)
-                routes.append(ids)
-                scores.append(weights)
-                residuals.append(residual)
-                posts.append(post)
-                combinations.append(comb)
+                    captured.append(h.mean(axis=2))
+            else:
+                vectors, routes, scores = [], [], []
+                residuals, posts, combinations, taps = [], [], [], []
+                if layer.engram is not None:
+                    table = layer.engram
+                    hidden = [table(h, ids[:, :, table.layer_hash_index, :], ~mask)
+                              for h, ids, mask in zip(hidden, hashes, masks)]
+                if self.grouped_attention:
+                    frames = [attention_inputs(layer, h, mix) for h, mix in zip(hidden, mixes)]
+                    attended = grouped_positions(layer.attn, [frame[-1] for frame in frames], entry, snapshots, start, index)
+                for i, saved in enumerate(snapshots):
+                    if self.grouped_attention:
+                        h, pre, post, comb, _ = frames[i]
+                        value = attended[i]
+                    else:
+                        restore_position(entry, saved, start+i)
+                        h, pre, post, comb, x = attention_inputs(layer, hidden[i], mixes[i])
+                        value = layer.attn(x, entry)
+                        save_position(entry, saved, index)
+                    if index in wanted:
+                        taps.append(h.mean(axis=2))
+                    residual = hc_expand(value, h, post, comb)
+                    mixes[i], post, comb = layer.hc_mixes(residual, layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base)
+                    v = layer.ffn_norm(layer.hc_pre(residual, pre))
+                    ids, weights = ffn.gate(v, masks[i])
+                    vectors.append(v)
+                    routes.append(ids)
+                    scores.append(weights)
+                    residuals.append(residual)
+                    posts.append(post)
+                    combinations.append(comb)
+                if taps:
+                    captured.append(mx.concatenate(taps, axis=1))
 
             # Every selected expert still receives a one-row vector and its original route weight.
             inputs = fake_quant_fp8_ue8m0(mx.concatenate(vectors, axis=1))
@@ -128,10 +163,11 @@ class VerifiedTarget:
                 result = ffn.finish_rows(outputs, shared_output, inputs.dtype)
             else:
                 result = (outputs.astype(mx.float32).sum(-2) + shared_output.astype(mx.float32)).astype(inputs.dtype)
-            for i in range(count):
-                hidden[i] = hc_expand(result[:, i:i+1], residuals[i], posts[i], combinations[i])
-            if taps:
-                captured.append(mx.concatenate(taps, axis=1))
+            if self.group_boundaries:
+                hidden = mx.split(hc_expand(result, residual, post, comb), count, axis=1)
+            else:
+                for i in range(count):
+                    hidden[i] = hc_expand(result[:, i:i+1], residuals[i], posts[i], combinations[i])
 
         entry.offset = start+count
         final = [model.norm(model.layers[-1].hc_pre(h, pre)) for h, pre in zip(hidden, mixes)]

@@ -15,9 +15,11 @@ from .kernels import DecodeMoE, NativeHead, WeightedSwiGLU
 MODEL_ID = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 ENCODING_SHA256 = "13231c592e958fb39e2af6001dae69d90e7a36b265702b9b390236fb387599e2"
 SERVING_PROFILES = ("reference", "native", "compiled", "verified2", "verified3", "adaptive", "verified5")
-BENCHMARK_PROFILES = (*SERVING_PROFILES, "verified3_control", "verified3_ungrouped", "fused", "dspark1", "dspark3", "dspark5")
+BENCHMARK_PROFILES = (*SERVING_PROFILES, "verified3_phases", "verified3_attention_only",
+                      "verified3_control", "verified3_ungrouped", "fused", "dspark1", "dspark3", "dspark5")
 DRAFT_WIDTHS = {"dspark1": 1, "dspark3": 3, "dspark5": 5, "verified2": 2, "verified3": 3,
-                "verified3_control": 3, "verified3_ungrouped": 3, "verified5": 5, "adaptive": 3}
+                "verified3_phases": 3, "verified3_attention_only": 3, "verified3_control": 3, "verified3_ungrouped": 3,
+                "verified5": 5, "adaptive": 3}
 
 
 class TextDecoder:
@@ -66,7 +68,7 @@ class TextDecoder:
             from .draft import load_draft
             self.draft = load_draft(self.model, self.root)
         if self.draft_width:
-            self.draft.use_grouped_head = name in ("adaptive", "verified2", "verified3", "verified5", "verified3_ungrouped")
+            self.draft.use_grouped_head = name == "adaptive" or (name.startswith("verified") and name != "verified3_control")
 
         for switch, activation in zip(self.switches, self.fused if enabled else self.reference):
             switch.activation = activation
@@ -99,6 +101,7 @@ class TextDecoder:
         self.cached_tokens = 0
         cache = self.model.make_cache()
         self.proposed = self.accepted = ()
+        self.phase_times = {"draft": [], "verify": []} if self.profile == "verified3_phases" else None
         width = self.draft_width
         if self.profile == "adaptive" and (cache_key or len(ids) > 8192):
             width = 0
@@ -136,10 +139,16 @@ class TextDecoder:
             if self.profile == "adaptive" or self.profile.startswith("verified"):
                 from .verify import VerifiedTarget
                 group_attention = not self.distributed and self.profile not in ("verified3_control", "verified3_ungrouped")
-                target = VerifiedTarget(self.model, grouped_attention=group_attention)
+                target = VerifiedTarget(self.model, grouped_attention=group_attention,
+                                        group_boundaries=group_attention and self.profile != "verified3_attention_only")
+            draft = self.draft
+            if self.phase_times is not None:
+                from .phase_timing import TimedDraft, TimedVerifier
+                draft = TimedDraft(draft, self.phase_times["draft"])
+                target = TimedVerifier(target, self.phase_times["verify"])
             emitted, rounds, left_in_round = 1, 0, 0
             for token, _ in _dflash_rounds(
-                target, self.draft, cache, mx.concatenate(hidden, axis=1),
+                target, draft, cache, mx.concatenate(hidden, axis=1),
                 first_bonus=bonus, max_tokens=max_tokens, sampler=lambda a: mx.argmax(a, axis=-1),
                 draft_block_size=width + 1, use_model_initial_block_size=False,
             ):

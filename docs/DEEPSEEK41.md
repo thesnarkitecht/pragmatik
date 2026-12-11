@@ -38,13 +38,13 @@ In a long native prefill, intermediate 256-token chunks finish the transformer a
 
 ## Reproduce the measurements
 
-On one 80-core M3 Ultra, these five-trial medians compare the release's default adaptive decoder with ordinary decoding on the same GPU. Rates count tokens generated after the first. All 30 completions passed their task checks and matched ordinary greedy output token for token. [Per-trial results, experiment `attention-single-adaptive`](../benchmarks/public/deepseek41-single.jsonl)
+On one 80-core M3 Ultra, these five-trial medians compare the release's default adaptive decoder with ordinary decoding on the same GPU. Rates count tokens generated after the first. All 30 completions passed their task checks and matched ordinary greedy output token for token. [Per-trial results, experiment `release-block-service`](../benchmarks/public/deepseek41-single.jsonl)
 
 | Task | Input / output tokens | Ordinary tok/s | Adaptive tok/s |
 | --- | ---: | ---: | ---: |
-| Python integer arithmetic | 43 / 21 | 20.00 | 34.63 |
-| JSON extraction | 55 / 16 | 20.00 | 32.31 |
-| Two-sentence prose | 32 / 27 | 20.04 | 19.61 |
+| Python integer arithmetic | 43 / 21 | 20.04 | 38.39 |
+| JSON extraction | 55 / 16 | 19.99 | 35.67 |
+| Two-sentence prose | 32 / 27 | 20.07 | 19.94 |
 
 Restart the server with `--benchmark-profiles`. This opt-in mode exposes token IDs, time to first token and decode time to the loopback client. Run the commands from the checkout. The microbenchmark uses a separate process and should run with the benchmark GPU idle.
 
@@ -52,6 +52,9 @@ Restart the server with `--benchmark-profiles`. This opt-in mode exposes token I
 python scripts/deepseek41/bench.py --profiles reference native --trials 5
 python scripts/deepseek41/bench.py --profiles native compiled --trials 5
 python scripts/deepseek41/bench.py --profiles compiled adaptive --trials 5
+python scripts/deepseek41/bench.py --profiles verified3_attention_only verified3 --trials 5
+python scripts/deepseek41/bench_phases.py --trials 3
+python scripts/deepseek41/bench_verifier_layers.py "$HOME/models/DeepSeek-V4.1-Flash-1017"
 python scripts/deepseek41/compare_ergo.py --trials 5
 python scripts/deepseek41/check_verifier.py "$HOME/models/DeepSeek-V4.1-Flash-1017" --profile adaptive
 python scripts/deepseek41/bench.py --profiles native dspark3 --trials 2
@@ -89,7 +92,25 @@ A longer output test read 99,844 tokens and retrieved five fields from the first
 
 Forcing the three-proposal verifier on the same fresh 99,844-token prompt returned the identical 34 IDs, reached its first token in 485.35 s, and decoded at 13.16 tok/s. This result supports ordinary decoding for that context length. The default still permits callers to select a fixed width for their own workload.
 
-At 8,175 input tokens, the default release verifier decoded the same 34-token five-field answer at 25.00 tok/s. Ordinary decoding measured 19.00 tok/s. These were one fresh request per setting, with 33.41 s and 36.70 s to the first token respectively. [Longer-output trials](../benchmarks/public/deepseek41-context.jsonl)
+At 8,175 input tokens, the earlier grouped-attention verifier decoded the same 34-token five-field answer at 25.00 tok/s. Ordinary decoding measured 19.00 tok/s. These were one fresh request per setting, with 33.41 s and 36.70 s to the first token respectively. [Longer-output trials](../benchmarks/public/deepseek41-context.jsonl)
+
+## Time spent proposing and verifying tokens
+
+The one-Studio verifier groups the lookup and projection of both Engram tables, normalization, hyper-connection mixing and residual updates across each block. The GPU evaluates the independent rows together. Routing dot products retain their singleton accumulation order. Sliding-window and compressed attention still commit a distinct cache state for each candidate token. The distributed verifier uses its previously measured per-position path.
+
+On the short Python task each completion accepted all 15 proposals across five rounds. The initial phase trace measured 6.8 ms to propose three tokens and 107.6 ms to verify the four positions including the anchor. The release measured 6.8 ms and 97.6 ms respectively. These means use three warmed requests per profile. The phase timer waits for GPU results at each boundary. Token selection, cache commit and HTTP handling fall outside those two timers. [Per-round measurements](../benchmarks/public/deepseek41-verifier-blocks.jsonl)
+
+| Short task, fixed width three | Previous verifier tok/s | Grouped verifier tok/s |
+| --- | ---: | ---: |
+| Python integer arithmetic | 34.58 | 38.41 |
+| JSON extraction | 32.41 | 35.69 |
+| Two-sentence prose | 17.74 | 19.33 |
+
+These are medians of five alternating requests on the same serving process without phase instrumentation. Every completion matched token for token. The release passed 11 additional cases at each of fixed widths three and five and the adaptive default. Separate tests compared 4,915,200 trained Engram residual values and 17,280 trained hyper-connection coefficients bit for bit. [Paired request records](../benchmarks/public/deepseek41-single.jsonl) · [Layer checks](../benchmarks/public/deepseek41-verifier-blocks.jsonl) · [Stopping and cache-boundary checks](../benchmarks/public/deepseek41-verification.jsonl)
+
+The adaptive default generated at 26.80 tok/s after 33.48 s to the first token on the fresh 8,175-token ledger. The previous release measured 25.00 tok/s. Each measurement covered one request and returned the same 34 IDs. The default uses ordinary decoding above 8,192 input tokens. The 99,844-token result above comes from the earlier release. [Context measurements](../benchmarks/public/deepseek41-context.jsonl)
+
+Two further experiments covered seven fresh tasks. Packing the shared expert’s up and gate weights together gave a small additional gain and used a second copy of the weights. Growing the draft from three to five after strong acceptance sped up the batch-count function from 30.31 to 35.65 tok/s and slowed the unused-slots function from 29.77 to 22.13. Production keeps its adaptive fallback and supports fixed widths for individual requests. In the experiment file, trial zero warms the sweep. The remaining three projection-sweep trials and four boundary-sweep trials supply the comparison rates. [Experiment records](../benchmarks/public/deepseek41-verifier-blocks.jsonl)
 
 ## Compare with ERNIE
 
@@ -103,9 +124,17 @@ The first comparison used DeepSeek's ordinary compiled decoder. These five-trial
 
 Run `python scripts/deepseek41/compare_chat.py ernie --trials 5 --series YOUR_NEW_ID` and repeat with `deepseek` and the same series. Each record includes answer length, full HTTP time, first visible text, and UTF-8 bytes per second. [Per-request comparison](../benchmarks/public/deepseek41-chat-comparison.jsonl)
 
+A second live comparison used the current adaptive DeepSeek release on one Studio and the four-Studio ERNIE server with explicit `reasoning_effort: none`. Each trial sent the same fresh prompt to both models. Full-request throughput includes prompt processing, token generation, streaming and detokenization. Both models passed all 15 task checks and reported zero cached prompt tokens. Each uses its own tokenizer. [Streaming receipts, experiment `release-block-chat`](../benchmarks/public/deepseek41-chat-comparison.jsonl)
+
+| Task | DeepSeek full HTTP tok/s | ERNIE full HTTP tok/s | DeepSeek / ERNIE first visible text |
+| --- | ---: | ---: | ---: |
+| Python | 22.70 | 60.73 | 0.297 s / 0.163 s |
+| Extraction | 20.45 | 53.97 | 0.360 s / 0.202 s |
+| Prose | 17.89 | 43.87 | 0.260 s / 0.138 s |
+
 ## Compare with Ergo
 
-These are median generation rates after the first token on the original four Python prompts from Ergo's draft-width benchmark. Both models used greedy decoding, a 128-token output limit, five trials and the same arithmetic boundary checks. Each model's tokenizer determines its token count. Ergo's archived six-rank run had fully cached prompts. DeepSeek's prompt processing was fresh. First-token latency is excluded from this table. [DeepSeek request records](../benchmarks/public/deepseek41-ergo-prompts.jsonl) · [Ergo request records](../benchmarks/public/ergo-draft-width.jsonl)
+The following historical comparison gives median generation rates after the first token on the original four Python prompts from Ergo's draft-width benchmark. Both models used greedy decoding, a 128-token output limit, five trials and the same arithmetic boundary checks. Each model's tokenizer determines its token count. Ergo's archived six-rank run had fully cached prompts. DeepSeek's prompt processing was fresh. First-token latency is excluded from this table. [DeepSeek request records](../benchmarks/public/deepseek41-ergo-prompts.jsonl) · [Ergo request records](../benchmarks/public/ergo-draft-width.jsonl)
 
 | Python function | DeepSeek one Studio, ordinary | DeepSeek one, width 3 | DeepSeek one, width 5 | DeepSeek four, width 3 | DeepSeek six, width 3 | Ergo six, width 3 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -115,6 +144,15 @@ These are median generation rates after the first token on the original four Pyt
 | Page index | 19.97 | 30.40 | 32.64 | 27.41 | 28.47 | 42.87 |
 
 Before grouping attention projections, three proposals took an average 131 ms per verification round on one Studio, and five took 200 ms. With grouped attention these fell to 116 ms and 162 ms. Width five needed 85 rounds instead of 120 across 20 completions, winning three of the four prompts. Width three was 10% faster on block offset. All tested profiles returned the same DeepSeek token IDs. In a separate Python-function benchmark, reusing vocabulary weights in the drafter raised generation from 29.72 to 30.38 tok/s. The release's paired attention comparison raised that rate from 30.18 to 34.52. [Paired benchmark records](../benchmarks/public/deepseek41-single.jsonl)
+
+The current one-Studio verifier also replayed all four functions against ordinary DeepSeek. Rates below are medians from five rotating trials per setting, with zero cached prompt tokens. Every answer passed the arithmetic test and matched ordinary token IDs. [Release request records, experiment `release-block-ergo`](../benchmarks/public/deepseek41-ergo-prompts.jsonl)
+
+| Python function | Previous width 3 | Current width 3 | Current width 5 |
+| --- | ---: | ---: | ---: |
+| Batch count | 30.18 | 33.66 | 35.98 |
+| Unused slots | 29.71 | 32.95 | 33.23 |
+| Block offset | 34.69 | 38.55 | 34.51 |
+| Page index | 30.36 | 33.66 | 36.15 |
 
 ## Serve on four or six Macs
 

@@ -57,6 +57,20 @@ class DeepSeekKernelsTest(unittest.TestCase):
             self.assertTrue(mx.array_equal(head_logits(x, weights).view(mx.uint32),
                                           target.view(mx.uint32)).item())
 
+    def test_grouped_mix_coefficients_match_singletons(self):
+        from mlx_vlm.models.deepseek_v41.language import DeepseekV41Block
+        from hexa.deepseek41.verify import block_mixes
+
+        mx.random.seed(1017)
+        layer = SimpleNamespace(hc_mult=4, hc_sinkhorn_iters=20, hc_eps=1e-6, norm_eps=1e-6)
+        params = (mx.random.normal((24, 4 * 5120)), mx.random.normal((3,)), mx.random.normal((24,)))
+        for rows in (2, 4, 6):
+            hidden = mx.random.normal((1, rows, 4, 5120)).astype(mx.bfloat16)
+            separate = [DeepseekV41Block.hc_mixes(layer, x, *params) for x in mx.split(hidden, rows, axis=1)]
+            for expected, actual in zip(zip(*separate), block_mixes(layer, hidden, *params)):
+                self.assertTrue(mx.array_equal(mx.concatenate(expected, axis=1).view(mx.uint32),
+                                               actual.view(mx.uint32)).item())
+
     def test_expert_ranks_restore_router_order_including_repeated_choices(self):
         from hexa.deepseek41.model import ShardedExperts
         import mlx.nn as nn

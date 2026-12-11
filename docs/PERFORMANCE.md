@@ -6,6 +6,8 @@ These measurements were made on M3 Ultra Mac Studios over Thunderbolt RDMA. Toke
 
 The original 1017 checkpoint has measured single-Studio and distributed decoding results, a direct comparison with Ergo on four Python functions, and a 99,844-token cold and cached retrieval test. [DeepSeek measurements and reproduction instructions](DEEPSEEK41.md)
 
+To see how much of a speculative round goes to the drafter and how much goes to the full model, run the phase benchmark against a single-Studio benchmark server. The same guide includes an alternating comparison of the two verifier implementations. [Verifier timings](DEEPSEEK41.md#time-spent-proposing-and-verifying-tokens)
+
 ## ERNIE 5.5 Flash
 
 Four workers generated 96-token Python continuations. Each cell is the median of three HTTP requests with the full request time in the denominator. GPU drafting is the serving default. The optional ANE runs the trained draft projection and the GPU verifies proposed tokens.
