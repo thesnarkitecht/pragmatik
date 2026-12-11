@@ -7,10 +7,6 @@ import re
 from time import perf_counter
 from urllib.request import Request,urlopen
 
-from bench_long_decode import make_case
-from serve_ergo import Format, MODEL
-
-
 def check_arithmetic(text, name, expected, cases=(0,1,82,136,137,138,274,275,10001)):
     source=re.sub(r"^\s*```(?:python)?\s*|\s*```\s*$","",text.strip())
     try:tree=ast.parse(source)
@@ -41,6 +37,9 @@ def correct_function(text):
 
 
 def main():
+    from bench_long_decode import make_case
+    from serve_ergo import Format, MODEL
+
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("previous",type=Path,help="Successful bench_long_decode.py JSONL")
     p.add_argument("--draft-widths",nargs="+",type=int,choices=range(1,9),default=[7],help="Compare DSpark proposal widths on the same new function")

@@ -96,8 +96,9 @@ def main(argv=None):
     serve.add_argument("--context", type=int)
     serve.add_argument("--port", type=int)
     serve.add_argument("--coordinator-port", type=int)
-    serve.add_argument("--checkout", type=Path, help="local Ergo build source for a wheel installation")
+    serve.add_argument("--checkout", type=Path, help="local engine checkout for a wheel installation")
     serve.add_argument("--code", help="model checkout, relative to each worker's home")
+    serve.add_argument("--worker", help="DeepSeek worker Python or RDMA wrapper, relative to each worker's home")
     deploy = commands.add_parser("deploy", help="stage an adapter’s distributed serving artifacts")
     deploy.add_argument("model", choices=[k for k, a in catalog.items() if a.deploy])
     deploy.add_argument("--hostfile", required=True, type=Path)
@@ -138,7 +139,9 @@ def main(argv=None):
             context = model.context if args.context is None else args.context
             if context < 1 or not (0 < port < 65536 and (coordinator is None or 0 < coordinator < 65536)) or port == coordinator:
                 parser.error("Use a positive context and distinct valid HTTP and coordinator ports")
-            model.serve(Launch(hosts, port, context, coordinator, args.checkout, args.code))
+            if args.worker and args.model != "deepseek":
+                parser.error("--worker selects the Python wrapper for the DeepSeek cluster")
+            model.serve(Launch(hosts, port, context, coordinator, args.checkout, args.code, args.worker))
     except HTTPError as error:
         parser.exit(1, f"pragmatik: HTTP {error.code}: {error.read(1200).decode(errors='replace')}\n")
     except (OSError, ValueError, KeyError, URLError, subprocess.CalledProcessError) as error:

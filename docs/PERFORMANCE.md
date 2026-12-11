@@ -2,6 +2,10 @@
 
 These measurements were made on M3 Ultra Mac Studios over Thunderbolt RDMA. Tokens per second depend on the model, cache state, prompt, and length of the answer.
 
+## DeepSeek V4.1 Flash 1017
+
+The original 1017 checkpoint has measured single-Studio and distributed decoding results, a direct comparison with Ergo on four Python functions, and a 99,844-token cold and cached retrieval test. [DeepSeek measurements and reproduction instructions](DEEPSEEK41.md)
+
 ## ERNIE 5.5 Flash
 
 Four workers generated 96-token Python continuations. Each cell is the median of three HTTP requests with the full request time in the denominator. GPU drafting is the serving default. The optional ANE runs the trained draft projection and the GPU verifies proposed tokens.

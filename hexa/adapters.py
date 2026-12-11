@@ -20,6 +20,7 @@ class Launch:
     coordinator_port: int | None
     checkout: Path | None
     code: str | None
+    worker: str | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,24 @@ def ergo_deploy(hostfile, checkout):
             subprocess.run([sys.executable, str(root / "scripts/ergo" / script), str(hostfile)], check=True)
 
 
+def deepseek_serve(run):
+    script = Path("scripts/deepseek41/bench_cluster.py")
+    root = Path(run.checkout or Path(__file__).resolve().parents[1])
+    launcher = root / script
+    if not launcher.is_file() and not run.checkout:
+        marker = "share/pragmatik/" + script.as_posix()
+        launcher = next((f.locate() for f in distribution("pragmatik").files or ()
+                         if f.as_posix().endswith(marker)), launcher)
+    cmd = [sys.executable, str(launcher), str(run.hostfile), "--serve", str(run.port),
+           "--context", str(run.context), "--coordinator-port", str(run.coordinator_port),
+           "--profile", "adaptive", "--layout", "rows"]
+    if run.code:
+        cmd.extend(["--checkout", run.code])
+    if run.worker:
+        cmd.extend(["--worker", run.worker])
+    subprocess.run(cmd, check=True)
+
+
 def ernie_serve(run):
     from .ernie.cluster import main
     from .ernie.deploy import selection
@@ -91,6 +110,8 @@ def ernie_deploy(hostfile, checkout):
 
 def models():
     catalog = {
+        "deepseek": ModelAdapter("deepseek-ai/DeepSeek-V4.1-Flash-1017", 8217, 100000, 33427, deepseek_serve,
+                                 draft_widths=(0, 2, 3, 5)),
         "ergo": ModelAdapter("Amazon-FMR/Ergo", 8200, 100000, 33020, ergo_serve,
                              ergo_deploy, tuple(range(9))),
         "ernie": ModelAdapter("ERNIE-5.5-Flash-Preview", 8199, 65536, 32326, ernie_serve, ernie_deploy,

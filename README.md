@@ -4,6 +4,8 @@ Pragmatik serves Amazon Ergo and Baidu ERNIE 5.5 Flash on Apple Silicon over Thu
 
 Four and six physical Macs have served both models. Read the measured rates for Python, prompt reuse, and transport latency. [Performance results](docs/PERFORMANCE.md)
 
+The DeepSeek V4.1 Flash 1017 text backend reads the original checkpoint and serves greedy chat on a 512 GiB Mac Studio. [DeepSeek deployment and kernel measurements](docs/DEEPSEEK41.md)
+
 ## Chat with a running model
 
 ```sh
@@ -24,6 +26,7 @@ An unprompted chat opens a terminal conversation. For another provider address, 
 | --- | --- | ---: |
 | `Amazon-FMR/Ergo` | `http://127.0.0.1:8200/v1` | 100,000 |
 | `ERNIE-5.5-Flash-Preview` | `http://127.0.0.1:8199/v1` | 65,536 |
+| `deepseek-ai/DeepSeek-V4.1-Flash-1017` | `http://127.0.0.1:8217/v1` | 100,000 |
 
 ## Bring up a cluster
 

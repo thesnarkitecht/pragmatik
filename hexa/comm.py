@@ -51,6 +51,18 @@ class Comm:
         placed = mx.stack([x if r == self.rank else zeros for r in range(self.size)])
         return self.all_sum(placed)
 
+    def gather_width(self, x: mx.array) -> mx.array:
+        """Concatenate equal-width last-axis shards in rank order."""
+        if self.size == 1:
+            return x
+        self.rounds += 1
+        first_axis = mx.contiguous(mx.moveaxis(x, -1, 0))
+        if self._last is not None:
+            first_axis = mx.depends(first_axis, [self._last])
+        merged = mx.distributed.all_gather(first_axis, group=self.group)
+        self._last = merged
+        return mx.contiguous(mx.moveaxis(merged, 0, -1))
+
     def warmup(self):
         if self.size > 1:
             mx.eval(mx.distributed.all_sum(mx.array(1.0), group=self.group))

@@ -16,6 +16,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CLITests(unittest.TestCase):
+    def test_deepseek_cluster_launch_selects_adaptive_row_sharding(self):
+        with patch("hexa.adapters.subprocess.run") as run:
+            status = main(["serve", "deepseek", "--hostfile", "four.json", "--checkout", str(ROOT),
+                           "--code", "src/pragmatik", "--worker", "venv/bin/python", "--port", "8227"])
+        self.assertEqual(status, 0)
+        args = run.call_args.args[0]
+        self.assertEqual(args[1], str(ROOT / "scripts/deepseek41/bench_cluster.py"))
+        self.assertEqual(args[args.index("--profile")+1], "adaptive")
+        self.assertEqual(args[args.index("--layout")+1], "rows")
+        self.assertEqual(args[args.index("--serve")+1], "8227")
+        self.assertEqual(args[args.index("--worker")+1], "venv/bin/python")
+
     def test_external_adapter_supports_discovery_chat_and_serving(self):
         received = []
         class Handler(BaseHTTPRequestHandler):
@@ -40,12 +52,17 @@ class CLITests(unittest.TestCase):
                     self.assertIn("example/arithmetic", out.getvalue())
                     self.assertEqual(main(["chat", "example", "37 plus 48?"]), 0)
                     self.assertTrue(out.getvalue().endswith("85\n"))
+                    self.assertEqual(main(["chat", "deepseek", "37 plus 48?", "--draft-length", "5", "--url",
+                                           f"http://127.0.0.1:{server.server_port}/v1"]), 0)
                     self.assertEqual(main(["serve", "example", "--hostfile", "example.json"]), 0)
                     self.assertIsNone(hook.call_args.args[0].coordinator_port)
             finally:
                 server.shutdown()
                 thread.join()
         self.assertEqual(received[0]["model"], "example/arithmetic")
+        self.assertEqual(received[1]["model"], "deepseek-ai/DeepSeek-V4.1-Flash-1017")
+        self.assertEqual(received[1]["temperature"], 0)
+        self.assertEqual(received[1]["draft_length"], 5)
 
     def test_external_alias_cannot_shadow_a_builtin(self):
         entry = Mock()

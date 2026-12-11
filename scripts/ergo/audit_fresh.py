@@ -6,10 +6,7 @@ from pathlib import Path
 import random
 from urllib.request import urlopen
 
-from bench_agent import trace
 from bench_long_followup import check_arithmetic
-from bench_serving_policy import post
-from serve_ergo import Format
 
 
 def arithmetic(seed):
@@ -28,6 +25,8 @@ def arithmetic(seed):
 
 
 def prefill_cases(fmt):
+    from bench_agent import trace
+
     # Exact multiples and a 32-row tail exercise the two real prefill paths.
     for length in (2304, 2336):
         messages = trace(fmt, length)
@@ -47,6 +46,9 @@ def prefill_cases(fmt):
 
 
 def main():
+    from bench_serving_policy import post
+    from serve_ergo import Format
+
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode", choices=("cold-code", "ane-code", "ane-prefill"))
     p.add_argument("--url", default="http://127.0.0.1:8200")

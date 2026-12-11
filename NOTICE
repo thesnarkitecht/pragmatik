@@ -3,4 +3,5 @@ Pragmatik is distributed under the Apache License, Version 2.0.
 The ERNIE protocol renderer and parser derive from baidu/ERNIE-5.5-Flash-Preview (Apache-2.0).
 The ERNIE model port draws on SGLang, including work copyright 2026 Baidu ERNIE Team and The SGLang Team (Apache-2.0), and llama.cpp (MIT).
 The JACCL patches modify MLX, copyright Apple Inc. (MIT).
+The DeepSeek V4.1 text backend uses MLX-VLM, copyright © 2025 Prince Canuma (MIT). The fused expert activation follows its trained FP8 rounding procedure.
 The full MIT notices are in licenses/. Checkpoint weights and their terms are supplied separately by their publishers.

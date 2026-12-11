@@ -39,6 +39,11 @@ class Checkpoint:
         a, b = e["data_offsets"]
         return self._mm[f][base + a: base + b].view(_DT[e["dtype"]]).reshape(e["shape"])
 
+    def read_shard(self, filename):
+        """Read one shard sequentially before gathering scattered expert matrices from it."""
+        self._header(filename)
+        self._mm[filename] = np.fromfile(os.path.join(self.path, filename), dtype=np.uint8)
+
     def release_mappings(self):
         """Release per-file mmap references after a streamed layer has been evaluated."""
         self._mm.clear()
