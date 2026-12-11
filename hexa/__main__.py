@@ -22,8 +22,14 @@ def status(model, url):
     if advertised is None:
         raise ValueError(f"{base} did not advertise {model.model_id}")
     ranks = advertised.get("tensor_parallel_size")
-    topology = f"  {ranks} ranks" if ranks is not None else ""
-    print(f"{advertised['id']}  {advertised.get('max_model_len', 'unknown')} context{topology}  {base}")
+    fields = [advertised["id"], f"{advertised.get('max_model_len', 'unknown')} context"]
+    if ranks is not None:
+        fields.append(f"{ranks} {'rank' if ranks == 1 else 'ranks'}")
+    if advertised.get("kernel_profile"):
+        fields.append(str(advertised["kernel_profile"]))
+    if advertised.get("kernel_revision"):
+        fields.append("kernels " + str(advertised["kernel_revision"])[:12])
+    print("  ".join([*fields, base]))
 
 
 def stream_answer(args, model, history):

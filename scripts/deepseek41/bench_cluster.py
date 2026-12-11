@@ -14,12 +14,14 @@ from hexa.ernie.cluster import coordinated
 from hexa.ernie.topology import backend, remote_shell
 
 
-def release_workers(hosts, worker, checkout, port, run_id):
+def release_workers(hosts, checkout, port, run_id):
     script = Path(checkout) / "scripts/deepseek41/worker_guard.py"
-    command = shlex.join([worker, str(script), str(port), run_id])
+    # Teardown uses only the standard library, including after a worker wrapper
+    # failed to start. A missing checkout could not have acquired a worker lease.
+    stop = shlex.join(["python3", str(script), str(port), run_id])
+    command = f"if test -f {shlex.quote(str(script))}; then {stop}; fi"
     with ThreadPoolExecutor(max_workers=len(hosts)) as pool:
-        for result in pool.map(lambda h: remote_shell(h["ssh"], command, timeout=20), hosts):
-            result.check_returncode()
+        list(pool.map(lambda h: remote_shell(h["ssh"], command, timeout=20), hosts))
 
 
 def main():
@@ -55,7 +57,7 @@ def main():
     seen, expected = set(), {}
     with ExitStack() as stack:
         if args.serve:
-            stack.callback(release_workers, hosts, args.worker, args.checkout, args.serve, run_id)
+            stack.callback(release_workers, hosts, args.checkout, args.serve, run_id)
         child = stack.enter_context(coordinated(cmd, hosts, args.coordinator_port, cwd=Path.home(),
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     text=True))

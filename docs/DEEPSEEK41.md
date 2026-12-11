@@ -87,6 +87,8 @@ With intermediate vocabulary projections skipped, one fresh 99,955-token run too
 
 A longer output test read 99,844 tokens and retrieved five fields from the first ledger entry. It generated 34 output tokens, including EOS. Cold time to first token was 482.82 s, followed by 18.49 tok/s. An immediate repeat reused 99,840 tokens, leaving four prompt tokens to read. Its first token arrived after 0.088 s and decode measured 19.18 tok/s. Both answers passed the JSON check and had identical token IDs. Reproduce this case with `bench_context.py CHECKPOINT --tokens 99840 --profile adaptive --record --reuse`. [Raw context measurements](../benchmarks/public/deepseek41-context.jsonl)
 
+Forcing the three-proposal verifier on the same fresh 99,844-token prompt returned the identical 34 IDs, reached its first token in 485.35 s, and decoded at 13.16 tok/s. This result supports ordinary decoding for that context length. The default still permits callers to select a fixed width for their own workload.
+
 At 8,175 input tokens, the default release verifier decoded the same 34-token five-field answer at 25.00 tok/s. Ordinary decoding measured 19.00 tok/s. These were one fresh request per setting, with 33.41 s and 36.70 s to the first token respectively. [Longer-output trials](../benchmarks/public/deepseek41-context.jsonl)
 
 ## Compare with ERNIE
@@ -105,12 +107,12 @@ Run `python scripts/deepseek41/compare_chat.py ernie --trials 5 --series YOUR_NE
 
 These are median generation rates after the first token on the original four Python prompts from Ergo's draft-width benchmark. Both models used greedy decoding, a 128-token output limit, five trials and the same arithmetic boundary checks. Each model's tokenizer determines its token count. Ergo's archived six-rank run had fully cached prompts. DeepSeek's prompt processing was fresh. First-token latency is excluded from this table. [DeepSeek request records](../benchmarks/public/deepseek41-ergo-prompts.jsonl) · [Ergo request records](../benchmarks/public/ergo-draft-width.jsonl)
 
-| Python function | DeepSeek one Studio, ordinary | DeepSeek one, width 3 | DeepSeek one, width 5 | DeepSeek four, width 3 | Ergo six, width 3 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Batch count | 19.97 | 30.23 | 32.83 | 27.05 | 47.17 |
-| Unused slots | 19.96 | 29.74 | 30.20 | 27.30 | 44.20 |
-| Block offset | 19.98 | 34.46 | 31.39 | 31.56 | 48.61 |
-| Page index | 19.97 | 30.40 | 32.64 | 27.41 | 42.87 |
+| Python function | DeepSeek one Studio, ordinary | DeepSeek one, width 3 | DeepSeek one, width 5 | DeepSeek four, width 3 | DeepSeek six, width 3 | Ergo six, width 3 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Batch count | 19.97 | 30.23 | 32.83 | 27.05 | 27.26 | 47.17 |
+| Unused slots | 19.96 | 29.74 | 30.20 | 27.30 | 27.53 | 44.20 |
+| Block offset | 19.98 | 34.46 | 31.39 | 31.56 | 32.43 | 48.61 |
+| Page index | 19.97 | 30.40 | 32.64 | 27.41 | 28.47 | 42.87 |
 
 Before grouping attention projections, three proposals took an average 131 ms per verification round on one Studio, and five took 200 ms. With grouped attention these fell to 116 ms and 162 ms. Width five needed 85 rounds instead of 120 across 20 completions, winning three of the four prompts. Width three was 10% faster on block offset. All tested profiles returned the same DeepSeek token IDs. In a separate Python-function benchmark, reusing vocabulary weights in the drafter raised generation from 29.72 to 30.38 tok/s. The release's paired attention comparison raised that rate from 30.18 to 34.52. [Paired benchmark records](../benchmarks/public/deepseek41-single.jsonl)
 
@@ -139,4 +141,8 @@ Six physical Studios reached 19.05, 19.22 and 19.17 tok/s on the same respective
 
 With row sharding, ordinary decoding reached 20.10, 19.97 and 19.79 tok/s on four ranks and 19.35, 19.40 and 19.39 on six. On four ranks the three-proposal verifier raised extraction to 29.83 and Python to 31.40. Fixed-width prose reached 16.09. These are rank-zero medians from three timed trials following a warmup. Every rank's output matched the ordinary single-rank decoder. Reproduce the comparison with `--layout rows --profile native` and `--layout rows --profile verified3`.
 
-The distributed verifier uses per-position attention because the grouped-attention experiment exceeded a 32-second timeout on a four-rank diagnostic. The per-position path completed that prompt and all 11 test cases on four dedicated GPUs. The six-rank results above measure ordinary decoding. [Per-case output receipts](../benchmarks/public/deepseek41-verification.jsonl)
+The distributed verifier uses per-position attention because the grouped-attention experiment exceeded a 32-second timeout on a four-rank diagnostic. The per-position path completed that prompt and all 11 test cases on four dedicated GPUs. With all six GPUs dedicated to the release, adaptive decoding reached 32.07 tok/s on the short Python prompt, 29.98 on extraction and 18.74 on prose. These are medians of five requests per task with fresh prompt caches. [Per-case output receipts](../benchmarks/public/deepseek41-verification.jsonl) · [Six-rank HTTP trials](../benchmarks/public/deepseek41-single.jsonl)
+
+### Choosing a layout for one active request
+
+The one-Studio deployment was faster on all eight tested workloads. The comparison summed median decode seconds for three short adaptive tasks and four width-three Python functions, plus one fresh 8,175-token adaptive retrieval. Both layouts generated the same token IDs. Generating those answers took 6.46 seconds on one Studio and 7.34 seconds on six, excluding prompt processing. On the 8,175-token task, the single Studio reached its first token in 33.41 s and then generated at 25.00 tok/s. The six-rank server took 68.56 s and generated at 18.04 tok/s. The separate six-rank correctness run passed all 11 stopping, agent and cache-boundary cases. This test measures one active sequence. [Context trials](../benchmarks/public/deepseek41-context.jsonl) · [Python trials](../benchmarks/public/deepseek41-ergo-prompts.jsonl)
