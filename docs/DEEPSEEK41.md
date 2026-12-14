@@ -65,6 +65,19 @@ Four 60-core M3 Ultra GPUs use tensor parallelism within each routed expert. Eve
 
 Attention, routing and the shared expert remain replicated. Splitting the 64 attention heads into groups of 16 changed some attention outputs and the agent test diverged at token two. An experimental shared-expert split preserved the tested answers but slowed Python and extraction.
 
+### What a streaming client sees
+
+The same client sent the same fresh requests to one 80-core GPU and four 60-core GPUs. Both servers used adaptive greedy generation with a 100,000-token budget. The cluster was also downloading another checkpoint. There were ten streams per short prompt on each layout and three per layout for retrieval. All 66 had matching completion counts and answer hashes for each task. The 8,175-token prompt used no cached tokens.
+
+| 1017 task | First text, 1 / 4 Macs (s) | Decode, 1 / 4 Macs (tok/s) | Request to stop, 1 / 4 Macs (s) |
+| --- | ---: | ---: | ---: |
+| Short Python | 0.253 / 0.191 | 41.51 / 40.15 | 0.735 / 0.689 |
+| JSON extraction | 0.294 / 0.215 | 38.71 / 35.95 | 0.682 / 0.638 |
+| Two sentences | 0.199 / 0.164 | 20.12 / 19.73 | 1.491 / 1.485 |
+| 8,175-token retrieval | 36.273 / 36.435 | 28.50 / 27.59 | 37.433 / 37.632 |
+
+Each column reports a separate median. Decode rate divides the number of completion tokens after the first by time from first text to stop. On short Python the four-Mac client received text 62 ms earlier and finished 46 ms earlier, even with slower sustained generation. One Studio had a small lead on retrieval. The single-Studio endpoint used SSH forwarding and the four-Mac endpoint was local to the client. The times include those connection costs. See the `client-compare-` records in [the raw measurements](../benchmarks/public/deepseek41-four.jsonl).
+
 ### Greedy vocabulary scoring
 
 For four-rank row sharding, `adaptive` and `verified2`, `verified3` and `verified5` score the verifier’s 129,280 vocabulary rows in four equal slices. The local GPU sends only the highest score and its absolute token ID at each position. On equal scores the lowest token ID wins. A block of four positions contributes 32 bytes per rank in one additional gather. The former replicated head had no vocabulary exchange. Sending all four local score vectors instead would contribute 517,120 bytes per rank.
@@ -90,7 +103,7 @@ These are median server decode rates after the first token. All 54 measured comp
 
 The adaptive and five-proposal profiles each passed 11 paired greedy, stopping and cache-boundary tests. A fresh 8,175-token retrieval on this four-GPU build took 37.69 seconds to first token and generated the same 34 IDs as the single Studio at 26.84 tok/s. The new verifier runs after prompt evaluation. The earlier stress run below used a different workload sequence, so the large change in prompt time cannot be attributed to this kernel.
 
-### Distributed serving stability
+### Earlier distributed serving stability tests
 
 Repeated trials with fast Metal spin synchronization stalled on a GPU fence while the other three ranks waited in a gather. Even a synchronous evaluation every four layers stalled. The launcher now uses Metal events on distributed workers and submits groups of four verification layers asynchronously. A complete stress pass returned 115 HTTP completions, including warm-ups, 11 paired output checks, Python functions and a fresh retrieval request. All 11 pairs matched ordinary decoding. The roughly 46 tok/s short Python sample from a stalled run is excluded.
 
