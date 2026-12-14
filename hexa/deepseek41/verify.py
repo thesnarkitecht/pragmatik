@@ -78,6 +78,14 @@ class VerifiedTarget:
         model = self.target
         if not speculative_verify:
             return model(tokens, cache=cache, capture_layer_ids=capture_layer_ids, **kwargs)
+        captured, final, snapshots = self._verify_hidden(tokens, cache, capture_layer_ids)
+        logits = head_logits(final, model.head.packed)
+        result = LanguageModelOutput(logits=logits, hidden_states=captured)
+        result.gdn_states = snapshots
+        return result
+
+    def _verify_hidden(self, tokens, cache, capture_layer_ids):
+        model = self.target
         entry = cache[0]
         start, count = entry.offset, tokens.shape[1]
         model._ensure_engram_hash()
@@ -174,12 +182,42 @@ class VerifiedTarget:
                 mx.async_eval(*hidden)
         entry.offset = start+count
         final = [model.norm(model.layers[-1].hc_pre(h, pre)) for h, pre in zip(hidden, mixes)]
-        logits = head_logits(mx.concatenate(final, axis=1), model.head.packed)
-        result = LanguageModelOutput(logits=logits, hidden_states=captured)
-        result.gdn_states = snapshots
-        return result
+        return captured, mx.concatenate(final, axis=1), snapshots
 
     def rollback_speculative_cache(self, cache, snapshots, accepted, block_size):
         length = accepted if isinstance(accepted, int) else accepted[0]
         # Snapshot zero contains the previously emitted anchor.
         cache[0] = snapshots[int(length)]
+
+
+def local_winners(hidden, weight, rank, size):
+    """Return a score and an absolute token ID for each position on this rank."""
+    vocab = weight.shape[0]
+    if vocab % 32 or not 0 <= rank < size <= vocab // 32 or vocab > 2**24:
+        raise ValueError("Expected aligned vocabulary tiles and IDs exactly representable in FP32")
+    tiles = vocab // 32
+    first = 32 * (rank * tiles // size)
+    stop = 32 * ((rank + 1) * tiles // size)
+    logits = head_logits(hidden, weight[first:stop])
+    local = mx.argmax(logits, axis=-1, keepdims=True)
+    score = mx.take_along_axis(logits, local, axis=-1)
+    return mx.concatenate([score, (local + first).astype(mx.float32)], axis=-1)
+
+
+def merge_winners(pairs):
+    """Contiguous vocabulary slices keep the lowest token ID first on a tie."""
+    scores = pairs[..., ::2]
+    winner = mx.argmax(scores, axis=-1, keepdims=True)
+    return mx.take_along_axis(pairs[..., 1::2], winner, axis=-1).squeeze(-1).astype(mx.uint32)
+
+
+class VocabParallelTarget(VerifiedTarget):
+    """Use the pinned greedy verifier hooks to exchange only each rank's local winners."""
+
+    def speculative_verify_dflash_hidden(self, tokens, cache, capture_layer_ids):
+        return self._verify_hidden(tokens, cache, capture_layer_ids)
+
+    def speculative_argmax_from_hidden(self, hidden):
+        comm = self.target.layers[0].ffn.comm
+        pairs = local_winners(hidden, self.target.head.packed, comm.rank, comm.size)
+        return merge_winners(comm.gather_width(pairs))

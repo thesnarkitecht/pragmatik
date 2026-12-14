@@ -69,6 +69,23 @@ class DeepSeekKernelsTest(unittest.TestCase):
             self.assertTrue(mx.array_equal(head_logits(x, weights).view(mx.uint32),
                                           target.view(mx.uint32)).item())
 
+    def test_split_vocabulary_matches_full_greedy_and_ties(self):
+        from hexa.deepseek41.kernels import head_logits
+        from hexa.deepseek41.verify import local_winners, merge_winners
+        mx.random.seed(1214)
+        for vocab, ranks in ((129280, 4), (320, 6)):
+            weight = mx.random.normal((vocab, 128)).astype(mx.bfloat16)
+            for count in (1, 3, 4, 6):
+                hidden = mx.random.normal((1, count, 128)).astype(mx.bfloat16)
+                expected = mx.argmax(head_logits(hidden, weight), axis=-1)
+                local = [local_winners(hidden, weight, i, ranks) for i in range(ranks)]
+                self.assertTrue(mx.array_equal(expected, merge_winners(mx.concatenate(local, axis=-1))).item())
+        tied = mx.array([[[1., 0., 5., 32320., 5., 65210., 5., 129279.]]])
+        self.assertEqual(merge_winners(tied).item(), 32320)
+        zero = mx.zeros((128, 128), dtype=mx.bfloat16)
+        same = [local_winners(hidden, zero, i, 4) for i in range(4)]
+        self.assertTrue(mx.all(merge_winners(mx.concatenate(same, axis=-1)) == 0).item())
+
     def test_row_sharding_tolerates_an_isolated_empty_round(self):
         from hexa.deepseek41.generate import stop_drafting
 

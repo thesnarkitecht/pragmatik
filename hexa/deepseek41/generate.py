@@ -14,10 +14,10 @@ from .kernels import DecodeMoE, NativeHead, WeightedSwiGLU
 
 
 SERVING_PROFILES = ("reference", "native", "compiled", "verified2", "verified3", "adaptive", "verified5")
-BENCHMARK_PROFILES = (*SERVING_PROFILES, "verified3_phases", "verified3_attention_only",
+BENCHMARK_PROFILES = (*SERVING_PROFILES, "verified3_full_head", "verified3_phases", "verified3_attention_only",
                       "verified3_control", "verified3_ungrouped", "fused", "dspark1", "dspark3", "dspark5")
 DRAFT_WIDTHS = {"dspark1": 1, "dspark3": 3, "dspark5": 5, "verified2": 2, "verified3": 3,
-                "verified3_phases": 3, "verified3_attention_only": 3, "verified3_control": 3, "verified3_ungrouped": 3,
+                "verified3_full_head": 3, "verified3_phases": 3, "verified3_attention_only": 3, "verified3_control": 3, "verified3_ungrouped": 3,
                 "verified5": 5, "adaptive": 3}
 
 
@@ -154,11 +154,14 @@ class TextDecoder:
                 return
             target = self.model
             if self.profile == "adaptive" or self.profile.startswith("verified"):
-                from .verify import VerifiedTarget
+                from .verify import VerifiedTarget, VocabParallelTarget
                 supported = not self.distributed or self.row_parallel
                 group_attention = supported and self.profile not in ("verified3_control", "verified3_ungrouped")
-                target = VerifiedTarget(self.model, grouped_attention=group_attention,
-                                        group_boundaries=group_attention and self.profile != "verified3_attention_only")
+                split_head = (self.row_parallel and self.expert_blocks[0].comm.size == 4
+                              and self.profile in ("adaptive", "verified2", "verified3", "verified5"))
+                verifier = VocabParallelTarget if split_head else VerifiedTarget
+                target = verifier(self.model, grouped_attention=group_attention,
+                                  group_boundaries=group_attention and self.profile != "verified3_attention_only")
             draft = self.draft
             if self.phase_times is not None:
                 from .phase_timing import TimedDraft, TimedVerifier

@@ -61,7 +61,36 @@ Run `python scripts/deepseek41/bench_attention.py "$HOME/models/DeepSeek-V4.1-Fl
 
 ## Four-Mac 1017 serving
 
-Four 60-core M3 Ultra GPUs split the routed experts by output row. Attention, routing, shared experts and the verifier run on each GPU. A verified block still needs two JACCL all-gathers per layer, 80 total. The specialized six-rank FP32 reduction in the Ergo transport does not accelerate these BF16 gathers.
+Four 60-core M3 Ultra GPUs use tensor parallelism within each routed expert. Every rank computes 576 of the 2,304 intermediate channels for every selected expert, gathers the activated channels in rank order, then computes 1,280 of the 5,120 output channels. Each layer gathers the output after the local shared-expert addition. These 80 JACCL all-gathers per block preserve complete dot products. The six-rank Ergo FP32 reduction does not accelerate the BF16 gathers.
+
+Attention, routing and the shared expert remain replicated. Splitting the 64 attention heads into groups of 16 changed some attention outputs and the agent test diverged at token two. An experimental shared-expert split preserved the tested answers but slowed Python and extraction.
+
+### Greedy vocabulary scoring
+
+For four-rank row sharding, `adaptive` and `verified2`, `verified3` and `verified5` score the verifier’s 129,280 vocabulary rows in four equal slices. The local GPU sends only the highest score and its absolute token ID at each position. On equal scores the lowest token ID wins. A block of four positions contributes 32 bytes per rank in one additional gather. The former replicated head had no vocabulary exchange. Sending all four local score vectors instead would contribute 517,120 bytes per rank.
+
+With benchmark profiles enabled, run the following against the same four-rank process. The control computes the entire vocabulary on every rank.
+
+```sh
+python scripts/deepseek41/bench.py --profiles verified3_full_head verified3 --trials 5
+python scripts/deepseek41/compare_ergo.py --profiles verified3_full_head verified3 --trials 3
+```
+
+| 1017 workload | Replicated head, tok/s | Split head, tok/s |
+| --- | ---: | ---: |
+| Short Python | 42.39 | 43.29 |
+| JSON extraction | 39.85 | 39.73 |
+| Two sentences | 21.83 | 21.93 |
+| Batch count | 38.08 | 37.93 |
+| Unused slots | 36.33 | 37.99 |
+| Block offset | 42.96 | 43.55 |
+| Page index | 37.25 | 38.97 |
+
+These are median server decode rates after the first token. All 54 measured completions matched the corresponding single-GPU token sequences and passed their task checks. On the last four Python functions the sum of median decode times fell from 2.241 to 2.184 seconds. The changes on individual prompts are small and vary from run to run.
+
+The adaptive and five-proposal profiles each passed 11 paired greedy, stopping and cache-boundary tests. A fresh 8,175-token retrieval on this four-GPU build took 37.69 seconds to first token and generated the same 34 IDs as the single Studio at 26.84 tok/s. The new verifier runs after prompt evaluation. The earlier stress run below used a different workload sequence, so the large change in prompt time cannot be attributed to this kernel.
+
+### Distributed serving stability
 
 Repeated trials with fast Metal spin synchronization stalled on a GPU fence while the other three ranks waited in a gather. Even a synchronous evaluation every four layers stalled. The launcher now uses Metal events on distributed workers and submits groups of four verification layers asynchronously. A complete stress pass returned 115 HTTP completions, including warm-ups, 11 paired output checks, Python functions and a fresh retrieval request. All 11 pairs matched ordinary decoding. The roughly 46 tok/s short Python sample from a stalled run is excluded.
 
