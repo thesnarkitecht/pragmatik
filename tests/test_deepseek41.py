@@ -6,6 +6,18 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 
+class SnapshotTests(unittest.TestCase):
+    def test_folder_name_cannot_select_a_release(self):
+        from hexa.deepseek41.snapshot import identify
+
+        with TemporaryDirectory(suffix="-1214") as tmp:
+            root = Path(tmp)
+            (root / "config.json").write_text("{}")
+            (root / "model.safetensors.index.json").write_text("{}")
+            with self.assertRaises(ValueError):
+                identify(root)
+
+
 class WorkerGuardTests(unittest.TestCase):
     def test_duplicate_worker_and_teardown_of_another_launch(self):
         script = Path(__file__).resolve().parents[1] / "scripts/deepseek41/worker_guard.py"
@@ -56,6 +68,46 @@ class DeepSeekKernelsTest(unittest.TestCase):
             target = mx.concatenate([head_logits(x[:, i:i+1], weights) for i in range(rows)], axis=1)
             self.assertTrue(mx.array_equal(head_logits(x, weights).view(mx.uint32),
                                           target.view(mx.uint32)).item())
+
+    def test_row_sharding_tolerates_an_isolated_empty_round(self):
+        from hexa.deepseek41.generate import stop_drafting
+
+        self.assertFalse(stop_drafting([2, 0], 3, row_parallel=True))
+        self.assertFalse(stop_drafting([2, 0, 3], 3, row_parallel=True))
+        self.assertTrue(stop_drafting([3, 0, 1, 0], 3, row_parallel=True))
+        self.assertTrue(stop_drafting([2, 0], 3, row_parallel=False))
+        self.assertTrue(stop_drafting([1, 1], 3, row_parallel=False))
+
+    def test_grouped_output_projection_keeps_heads_and_positions_separate(self):
+        from hexa.deepseek41.kernels import group_logits
+        mx.random.seed(1214)
+        w = mx.random.normal((3, 64, 4096)).astype(mx.bfloat16)
+        for count in (1, 2, 3, 4, 6):
+            x = mx.random.normal((1, 3, count, 4096)).astype(mx.bfloat16)
+            separate = [v @ w.swapaxes(-1, -2) for v in mx.split(x, count, axis=2)]
+            expected = mx.concatenate(separate, axis=2)
+            self.assertTrue(mx.array_equal(expected.view(mx.uint16), group_logits(x, w).view(mx.uint16)).item())
+        with self.assertRaises(ValueError):
+            group_logits(x[:, :2], w)
+
+    def test_window_matches_reference_through_two_wraps_and_rollback(self):
+        from mlx_vlm.models.deepseek_v41.language import DeepseekV41Attention
+        from mlx_vlm.models.deepseek_v41.fakequant import fake_quant_fp8_ue8m0
+        from hexa.deepseek41.attention import append_window
+        attn = SimpleNamespace(window_size=4, head_dim=512, layer_idx=0, wkv=lambda x: x,
+                               kv_norm=lambda x: x, rope=lambda x, pos: x)
+        ref, test = [SimpleNamespace(window=[None]) for _ in range(2)]
+        mx.random.seed(1214)
+        for step, pos in enumerate([*range(11), 7, 8]):
+            if step == 11:
+                ref.window[0], test.window[0] = saved
+            x = mx.random.normal((1, 1, 512)).astype(mx.bfloat16)
+            expected = DeepseekV41Attention._window_part(attn, x, pos, ref)
+            actual = append_window(attn, fake_quant_fp8_ue8m0(x), pos, test)
+            for a, b in zip((*expected, ref.window[0]), (*actual, test.window[0])):
+                self.assertTrue(mx.array_equal(a, b).item())
+            if pos == 6:
+                saved = mx.array(ref.window[0]), mx.array(test.window[0])
 
     def test_grouped_mix_coefficients_match_singletons(self):
         from mlx_vlm.models.deepseek_v41.language import DeepseekV41Block

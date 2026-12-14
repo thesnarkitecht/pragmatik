@@ -1,4 +1,4 @@
-"""Load the three trained DSpark stages from the same 1017 snapshot."""
+"""Load the three trained DSpark stages from the same pinned snapshot."""
 
 from pathlib import Path
 

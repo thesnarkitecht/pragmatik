@@ -1,4 +1,4 @@
-# DeepSeek V4.1 Flash 1017
+# DeepSeek V4.1 Flash
 
 Use the original 510.31 GB checkpoint on an Apple Silicon Mac with enough unified memory. The tested serving host has an 80-core M3 Ultra GPU and 512 GiB. The other five Studios each have a 60-core M3 Ultra GPU and 256 GiB. The text target uses about 307 GB of active Metal allocations before the draft and request cache. The two Engram embedding tables stay mapped on local storage. Placing the weights on a local SSD also matters for cold starts. [Pinned checkpoint](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/08c8657f02291e11b6f6b63e0e16014f8e748518)
 
@@ -27,6 +27,53 @@ curl -sS http://127.0.0.1:8217/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"deepseek-ai/DeepSeek-V4.1-Flash-1017","messages":[{"role":"user","content":"Name one ocean."}],"temperature":0,"max_tokens":16}'
 ```
+
+### Select the checkpoint
+
+The `deepseek` alias keeps 1017 on port 8217. The `deepseek-1214` alias selects port 8214. The server determines its API model ID from the pinned configuration and tensor index. Every rank checks the selected release and engine revision. Verify the actual shard hashes against the upstream release before launch. The index check alone cannot detect a substituted shard.
+
+For [1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/8108c1f477ea07125394e8be834696f6f9b13cfe), the tokenizer vocabulary matches 1017 and the prompt encoder changed. The server uses the 1214 encoder’s control-token boundaries so text pasted by a user remains literal. The 1214 loader and prompt handling are separate from the 1017 generation measurements below. Full 1214 generation remains unverified.
+
+```sh
+pragmatik-deepseek "$HOME/models/DeepSeek-V4.1-Flash-1214" --port 8214
+# From a second terminal
+pragmatik status deepseek-1214
+pragmatik chat deepseek-1214 'What is 7 times 8? Reply with the number.'
+```
+
+For four ranks, put a complete verified 1214 snapshot under `~/models/DeepSeek-V4.1-Flash-1214` on each worker and run `pragmatik serve deepseek-1214 --hostfile ~/.config/pragmatik/four.json --code src/pragmatik`. Point the hostfile at four mutually connected RDMA peers. For the local benchmark scripts pass `--base http://127.0.0.1:8214`. They read the advertised model ID before starting the timer.
+
+## New 1017 projection measurements
+
+The Metal verifier shares the input quantization between queries and keys, projects keys and values for all candidate tokens together, and reuses the output weight tiles independently for each attention group. It reads the ring in chronological order using at most two slices. Speculative rejection still restores each position’s own cache.
+
+On one 80-core M3 Ultra, five alternating fresh-cache trials per profile compared the previous width-three verifier and this version. Rates count tokens after the first, excluding prompt evaluation. All 30 completions matched the paired token IDs and task checks.
+
+| Task | Previous tok/s | New tok/s |
+| --- | ---: | ---: |
+| Short Python | 38.66 | 41.49 |
+| JSON extraction | 35.89 | 38.74 |
+| Two sentences | 19.37 | 21.14 |
+
+The separate adaptive serving run measured 41.12, 38.46 and 20.07 tok/s respectively. Adaptive drafting can switch to ordinary decoding during an answer. A fresh 8,175-token retrieval with three proposals returned all five fields at 28.28 tok/s after a 33.67 second wait for the first token. The previous adaptive run on this input generated the same 34 token IDs at 26.80 tok/s. This is one observation for each version.
+
+Run `python scripts/deepseek41/bench_attention.py "$HOME/models/DeepSeek-V4.1-Flash-1017"` to compare the trained attention projections with separate calls. All 21,427,200 BF16 outputs matched on layers 0, 17 and 39 across two, three, four and six positions. [Per-trial records](../benchmarks/public/deepseek41-grouped-output.jsonl)
+
+## Four-Mac 1017 serving
+
+Four 60-core M3 Ultra GPUs split the routed experts by output row. Attention, routing, shared experts and the verifier run on each GPU. A verified block still needs two JACCL all-gathers per layer, 80 total. The specialized six-rank FP32 reduction in the Ergo transport does not accelerate these BF16 gathers.
+
+Repeated trials with fast Metal spin synchronization stalled on a GPU fence while the other three ranks waited in a gather. Even a synchronous evaluation every four layers stalled. The launcher now uses Metal events on distributed workers and submits groups of four verification layers asynchronously. A complete stress pass returned 115 HTTP completions, including warm-ups, 11 paired output checks, Python functions and a fresh retrieval request. All 11 pairs matched ordinary decoding. The roughly 46 tok/s short Python sample from a stalled run is excluded.
+
+Row-parallel adaptive generation allows three completed rounds before switching to ordinary decoding when the last three rounds accepted at most one proposal in total. An isolated rejection on a distributed run used to trigger fallback even when the next round accepted several tokens. On the two-sentence sample, the previous rule yielded 15.41 tok/s and fixed width three yielded 21.62 in five interleaved trials. The default single-GPU rule is unchanged.
+
+| 1017 workload | One Studio, server timer | Four Studios, streaming client |
+| --- | ---: | ---: |
+| Short Python | 41.12 tok/s | 42.28 tok/s |
+| JSON extraction | 38.46 tok/s | 38.77 tok/s |
+| Two sentences | 20.07 tok/s | 20.18 tok/s |
+
+The four-rank column measures five fresh HTTP streams per task on the serving build. The client divides completion tokens after the first by the interval from first text to the stop event. All 15 answers and completion counts matched the single-GPU ordinary reference. The two timing methods differ slightly, so small differences should be rechecked under identical conditions. In the earlier distributed stress pass with server timing, the fresh 8,175-token ledger took 76.59 seconds to the first token and generated at 20.45 tok/s. The single Studio won that test on both metrics. [Four-rank measurements](../benchmarks/public/deepseek41-four.jsonl)
 
 ## Kernel paths
 
@@ -80,7 +127,7 @@ An isolated repeat on a second M3 Ultra compared all 129,280 trained vocabulary 
 
 The checkpoint includes a three-stage DSpark drafter. The pinned runtime's token-by-token verifier is available for comparison with the benchmark profiles `dspark1`, `dspark3` and `dspark5`. Width 1 reached 20.26 tok/s for Python in two trials. It fell to 14.62 tok/s on prose, where native decoding reached 19.86. Widths 3 and 5 using that verifier were slower than native across these three prompts.
 
-Pragmatik's `verified2` and `verified3` profiles use the same trained drafter. They process a proposed block one layer at a time, preserving each token's attention transitions, routing and cache commit point. Independent routed expert rows run together. A multi-row Metal kernel reads each tile of the shared expert and vocabulary matrices once for the block and preserves each token's single-row FP32 reduction order. The single-Studio verifier also groups the two query projections and final output projection in attention. Each position updates its original sliding window, compressor and index. The distributed verifier uses per-position attention. On rejection, either verifier resumes at the accepted token's saved state. A full multi-token target pass changed greedy output on a diagnostic prompt and was discarded. [Verifier checks](../benchmarks/public/deepseek41-verification.jsonl)
+Pragmatik's `verified2` and `verified3` profiles use the same trained drafter. They process a proposed block one layer at a time, preserving each token's attention transitions, routing and cache commit point. Independent routed expert rows run together. A multi-row Metal kernel reads each tile of the shared expert and vocabulary matrices once for the block and preserves each token's single-row FP32 reduction order. The single-Studio and row-sharded verifiers group the query, KV and both output projections. Each position updates its original sliding window, compressor and index. The whole-expert layout retains per-position attention. On rejection, either verifier resumes at the accepted token's saved state. A full multi-token target pass changed greedy output on a diagnostic prompt and was discarded. [Verifier checks](../benchmarks/public/deepseek41-verification.jsonl)
 
 Choose a fixed width for a request with `pragmatik chat deepseek --draft-length 5 'Write a Python function to round up an integer division.'` or send `"draft_length": 5` in the API body. Supported serving widths are 0, 2, 3 and 5. Width 0 selects ordinary decoding. The `adaptive` server profile starts with three proposals on uncached prompts of up to 8,192 tokens and switches to ordinary decoding when acceptance drops. Keyed prefix reuse and longer prompts use ordinary decoding. The checkpoint config declares `dspark_block_size = 5`.
 
@@ -179,7 +226,7 @@ Six physical Studios reached 19.05, 19.22 and 19.17 tok/s on the same respective
 
 With row sharding, ordinary decoding reached 20.10, 19.97 and 19.79 tok/s on four ranks and 19.35, 19.40 and 19.39 on six. On four ranks the three-proposal verifier raised extraction to 29.83 and Python to 31.40. Fixed-width prose reached 16.09. These are rank-zero medians from three timed trials following a warmup. Every rank's output matched the ordinary single-rank decoder. Reproduce the comparison with `--layout rows --profile native` and `--layout rows --profile verified3`.
 
-The distributed verifier uses per-position attention because the grouped-attention experiment exceeded a 32-second timeout on a four-rank diagnostic. The per-position path completed that prompt and all 11 test cases on four dedicated GPUs. With all six GPUs dedicated to the release, adaptive decoding reached 32.07 tok/s on the short Python prompt, 29.98 on extraction and 18.74 on prose. These are medians of five requests per task with fresh prompt caches. [Per-case output receipts](../benchmarks/public/deepseek41-verification.jsonl) · [Six-rank HTTP trials](../benchmarks/public/deepseek41-single.jsonl)
+An earlier distributed verifier used per-position attention because the grouped-attention experiment exceeded a 32-second timeout on a four-rank diagnostic. The per-position path completed that prompt and all 11 test cases on four dedicated GPUs. With all six GPUs dedicated to the release, adaptive decoding reached 32.07 tok/s on the short Python prompt, 29.98 on extraction and 18.74 on prose. These are medians of five requests per task with fresh prompt caches. [Per-case output receipts](../benchmarks/public/deepseek41-verification.jsonl) · [Six-rank HTTP trials](../benchmarks/public/deepseek41-single.jsonl)
 
 ### What six ranks accelerate
 
@@ -192,8 +239,8 @@ Holding the attention method and draft width constant, six Studios generated fas
 | Block offset | 30.73 | 32.43 | 39.07 |
 | Page index | 26.70 | 28.47 | 34.06 |
 
-The six-rank row layout divides routed-expert projections among the GPUs. Attention, routing, shared experts and drafting run on every rank. Each verified block issues two expert collectives in each of 40 layers. The single-Studio path also groups attention projections, normalization, residual updates and Engram work across candidate positions. The distributed path keeps per-position attention after a four-rank timeout and currently leaves the grouped verifier disabled. The measured rate includes both computation and communication. Attributing a specific share to the interconnect requires per-rank phase timings.
+The six-rank row layout divides routed-expert projections among the GPUs. Attention, routing, shared experts and drafting run on every rank. Each verified block issues two expert collectives in each of 40 layers. These historical six-rank measurements used per-position attention on distributed workers and grouped attention on the single Studio. The measured rate includes both computation and communication. Attributing a specific share to the interconnect requires per-rank phase timings.
 
 ### Choosing a layout for one active request
 
-The one-Studio deployment was faster on all eight tested workloads. The comparison summed median decode seconds for three short adaptive tasks and four width-three Python functions, plus one fresh 8,175-token adaptive retrieval. Both layouts generated the same token IDs. Generating those answers took 6.46 seconds on one Studio and 7.34 seconds on six, excluding prompt processing. On the 8,175-token task, the single Studio reached its first token in 33.41 s and then generated at 25.00 tok/s. The six-rank server took 68.56 s and generated at 18.04 tok/s. The separate six-rank correctness run passed all 11 stopping, agent and cache-boundary cases. This test measures one active sequence. [Context trials](../benchmarks/public/deepseek41-context.jsonl) · [Python trials](../benchmarks/public/deepseek41-ergo-prompts.jsonl)
+In the earlier one-versus-six comparison, one Studio was faster on all eight tested workloads. The comparison summed median decode seconds for three short adaptive tasks and four width-three Python functions, plus one fresh 8,175-token adaptive retrieval. Both layouts generated the same token IDs. Generating those answers took 6.46 seconds on one Studio and 7.34 seconds on six, excluding prompt processing. On the 8,175-token task, the single Studio reached its first token in 33.41 s and then generated at 25.00 tok/s. The six-rank server took 68.56 s and generated at 18.04 tok/s. The separate six-rank correctness run passed all 11 stopping, agent and cache-boundary cases. This test measures one active sequence. [Context trials](../benchmarks/public/deepseek41-context.jsonl) · [Python trials](../benchmarks/public/deepseek41-ergo-prompts.jsonl)

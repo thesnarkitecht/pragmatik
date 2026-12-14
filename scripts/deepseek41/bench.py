@@ -1,6 +1,7 @@
 """Compare greedy HTTP completions with fresh caches and alternating kernel order."""
 import argparse
 import ast
+from functools import lru_cache
 import json
 import operator
 import statistics
@@ -53,8 +54,17 @@ def integer_expr(node, names):
     raise ValueError("Unsupported return expression")
 
 
+@lru_cache(maxsize=4)
+def served_model(base):
+    with urlopen(base + "/v1/models", timeout=10) as res:
+        model, = json.load(res)["data"]
+    if model["id"] not in ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "deepseek-ai/DeepSeek-V4.1-Flash-1214"):
+        raise ValueError("Expected one DeepSeek V4.1 Flash model")
+    return model["id"]
+
+
 def request(base, prompt, profile, budget=80, cache_key=None):
-    req = {"model": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "messages": [{"role": "user", "content": prompt}],
+    req = {"model": served_model(base), "messages": [{"role": "user", "content": prompt}],
            "temperature": 0, "max_tokens": budget, "benchmark_kernel": profile}
     if cache_key:
         req["prompt_cache_key"] = cache_key

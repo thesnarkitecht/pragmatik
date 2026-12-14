@@ -1,6 +1,5 @@
 """Load the original text backbone without expanding the routed experts to BF16."""
 
-import hashlib
 import json
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from mlx_vlm.models.deepseek_v41.config import ModelConfig
 from mlx_vlm.models.deepseek_v41.language import LanguageModel
 
 from hexa.ernie.st import Checkpoint
+from .snapshot import identify
 
 
 class NativeExperts(nn.Module):
@@ -83,12 +83,8 @@ class ShardedExperts(nn.Module):
 
 def load_text(root, progress=None, *, comm=None, layout="experts"):
     root = Path(root)
-    config_bytes = (root / "config.json").read_bytes()
-    if (hashlib.sha256(config_bytes).hexdigest() != "8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879"
-            or hashlib.sha256((root / "model.safetensors.index.json").read_bytes()).hexdigest()
-            != "74b0686a3d2891980d5e303251b075a3bccae2c2ff650747db2620a649b98fa8"):
-        raise ValueError("Expected the original DeepSeek-V4.1-Flash-1017 configuration and shard index")
-    raw = json.loads(config_bytes)
+    identify(root)
+    raw = json.loads((root / "config.json").read_bytes())
     checkpoint = Checkpoint(root)
     config = ModelConfig.from_dict(raw)
     recommended = mx.device_info()["max_recommended_working_set_size"]
@@ -134,7 +130,7 @@ def load_text(root, progress=None, *, comm=None, layout="experts"):
 
 def load_block(checkpoint, layer, prefix, config, expert_ids, rows=None):
     expert_prefix = prefix + "ffn.experts"
-    # A 1017 backbone layer occupies one ~7.4 GB file. Sequential reads avoid
+    # A backbone layer occupies one ~7.4 GB file. Sequential reads avoid
     # faulting tens of thousands of disjoint expert slices from a cold SSD.
     for shard in {checkpoint.where[n] for n in checkpoint.names(expert_prefix + ".")}:
         if (Path(checkpoint.path) / shard).stat().st_size <= 12 * 1024**3:

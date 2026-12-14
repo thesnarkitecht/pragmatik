@@ -145,7 +145,7 @@ def main(argv=None):
             context = model.context if args.context is None else args.context
             if context < 1 or not (0 < port < 65536 and (coordinator is None or 0 < coordinator < 65536)) or port == coordinator:
                 parser.error("Use a positive context and distinct valid HTTP and coordinator ports")
-            if args.worker and args.model != "deepseek":
+            if args.worker and args.model not in ("deepseek", "deepseek-1214"):
                 parser.error("--worker selects the Python wrapper for the DeepSeek cluster")
             model.serve(Launch(hosts, port, context, coordinator, args.checkout, args.code, args.worker))
     except HTTPError as error:

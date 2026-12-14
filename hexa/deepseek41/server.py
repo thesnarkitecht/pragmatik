@@ -10,7 +10,7 @@ import uuid
 import mlx.core as mx
 from tokenizers.decoders import DecodeStream
 
-from .generate import BENCHMARK_PROFILES, MODEL_ID, SERVING_PROFILES, TextDecoder
+from .generate import BENCHMARK_PROFILES, SERVING_PROFILES, TextDecoder
 from .model import load_text
 from .revision import ENGINE_REVISION
 
@@ -29,7 +29,7 @@ def serve_decoder(decoder, port=8217, *, profile="adaptive", context=100000, ben
 
         def do_GET(self):
             if self.path == "/v1/models":
-                self.reply(200, {"object": "list", "data": [{"id": MODEL_ID, "object": "model",
+                self.reply(200, {"object": "list", "data": [{"id": decoder.model_id, "object": "model",
                                     "owned_by": "deepseek-ai", "max_model_len": context, "context_length": context,
                                     "tensor_parallel_size": ranks, "kernel_profile": profile,
                                     "kernel_revision": ENGINE_REVISION}]})
@@ -47,7 +47,7 @@ def serve_decoder(decoder, port=8217, *, profile="adaptive", context=100000, ben
                 req = json.loads(self.rfile.read(size))
                 if not isinstance(req, dict):
                     raise ValueError("Expected a JSON object")
-                if req.get("model") != MODEL_ID or req.get("temperature", 0) != 0:
+                if req.get("model") != decoder.model_id or req.get("temperature", 0) != 0:
                     raise ValueError("Select the listed model and temperature 0 for greedy inference")
                 messages = req["messages"]
                 if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) and m.get("role") in
@@ -83,7 +83,7 @@ def serve_decoder(decoder, port=8217, *, profile="adaptive", context=100000, ben
             created = int(time.time())
             stream = bool(req.get("stream"))
             def event(delta, reason=None):
-                packet = {"id": chat_id, "created": created, "model": MODEL_ID, "object": "chat.completion.chunk",
+                packet = {"id": chat_id, "created": created, "model": decoder.model_id, "object": "chat.completion.chunk",
                           "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
                 self.wfile.write(("data: " + json.dumps(packet) + "\n\n").encode())
                 self.wfile.flush()
@@ -117,14 +117,14 @@ def serve_decoder(decoder, port=8217, *, profile="adaptive", context=100000, ben
                         usage = {"prompt_tokens": len(ids), "completion_tokens": len(emitted),
                                  "total_tokens": len(ids) + len(emitted),
                                  "prompt_tokens_details": {"cached_tokens": decoder.cached_tokens}}
-                        packet = {"id": chat_id, "created": created, "model": MODEL_ID, "object": "chat.completion.chunk",
+                        packet = {"id": chat_id, "created": created, "model": decoder.model_id, "object": "chat.completion.chunk",
                                   "choices": [], "usage": usage}
                         self.wfile.write(("data: " + json.dumps(packet) + "\n\n").encode())
                     self.wfile.write(b"data: [DONE]\n\n")
                     return
                 visible = emitted[:-1] if reason == "stop" else emitted
                 text = decoder.tokenizer.decode(visible, skip_special_tokens=False)
-                result = {"id": chat_id, "created": created, "object": "chat.completion", "model": MODEL_ID,
+                result = {"id": chat_id, "created": created, "object": "chat.completion", "model": decoder.model_id,
                           "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
                                        "finish_reason": reason}],
                           "usage": {"prompt_tokens": len(ids), "completion_tokens": len(emitted),
@@ -147,7 +147,7 @@ def serve_decoder(decoder, port=8217, *, profile="adaptive", context=100000, ben
                     generation.close()
 
     with HTTPServer(("127.0.0.1", port), Handler) as server:
-        print(f"Serving {MODEL_ID} on loopback port {port}", flush=True)
+        print(f"Serving {decoder.model_id} on loopback port {port}", flush=True)
         server.serve_forever()
 
 

@@ -42,9 +42,11 @@ def main():
     if len(hosts) < 2 or backend(hosts) != "jaccl" or args.trials < 1:
         parser.error("Provide a multi-rank Thunderbolt RDMA hostfile and a positive trial count")
     worker_script = str(Path(args.checkout) / "scripts/deepseek41/bench_ranks.py")
+    # GPU spin fences stalled on repeated four-rank verification while peers waited
+    # in all_gather. Use Metal events on distributed workers. Single-GPU runs are independent.
     cmd = [str(Path(sys.executable).parent / "mlx.launch"), "--backend", "jaccl",
            "--hostfile", str(args.hostfile.resolve()), "--starting-port", str(args.coordinator_port),
-           "--env", "MLX_METAL_FAST_SYNCH=1", "--env", "PYTHONUNBUFFERED=1", "--env", "PYTHONPATH=" + args.checkout,
+           "--env", "MLX_METAL_FAST_SYNCH=0", "--env", "PYTHONUNBUFFERED=1", "--env", "PYTHONPATH=" + args.checkout,
            "--", args.worker, worker_script, "--ranks", str(len(hosts)), "--trials", str(args.trials),
            "--checkpoint", args.checkpoint, "--layout", args.layout, "--profile", args.profile]
     if args.serve is not None:

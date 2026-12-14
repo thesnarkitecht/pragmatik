@@ -33,7 +33,8 @@ include = ["hexa", "hexa.*"]
 [tool.setuptools.data-files]
 "share/pragmatik/scripts/deepseek41" = [
     "scripts/deepseek41/bench.py", "scripts/deepseek41/bench_cluster.py",
-    "scripts/deepseek41/bench_phases.py", "scripts/deepseek41/bench_verifier_layers.py",
+    "scripts/deepseek41/bench_attention.py", "scripts/deepseek41/bench_context.py",
+    "scripts/deepseek41/check_verifier.py", "scripts/deepseek41/bench_phases.py", "scripts/deepseek41/bench_verifier_layers.py",
     "scripts/deepseek41/bench_ranks.py", "scripts/deepseek41/worker_guard.py",
 ]
 "share/pragmatik/hexa" = ["hexa/__init__.py", "hexa/comm.py"]

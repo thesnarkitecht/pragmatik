@@ -35,11 +35,11 @@ def attention_inputs(layer, h, mix):
 
 
 def grouped_positions(attn, inputs, entry, snapshots, start, index):
-    low, query = prepare_queries(attn, inputs)
+    low, query, kv = prepare_queries(attn, inputs)
     positions = []
     for i, (x, saved) in enumerate(zip(inputs, snapshots)):
         restore_position(entry, saved, start+i)
-        positions.append(attend_position(attn, x, low[:, i:i+1], query[:, i:i+1], entry))
+        positions.append(attend_position(attn, x, low[:, i:i+1], query[:, i:i+1], kv[:, i:i+1], entry))
         save_position(entry, saved, index)
     return finish_attention(attn, positions)
 
@@ -169,6 +169,9 @@ class VerifiedTarget:
                 for i in range(count):
                     hidden[i] = hc_expand(result[:, i:i+1], residuals[i], posts[i], combinations[i])
 
+            # Limit each block of dependent JACCL work to four layers.
+            if isinstance(ffn, RowMoE) and self.group_boundaries and (index + 1) % 4 == 0:
+                mx.async_eval(*hidden)
         entry.offset = start+count
         final = [model.norm(model.layers[-1].hc_pre(h, pre)) for h, pre in zip(hidden, mixes)]
         logits = head_logits(mx.concatenate(final, axis=1), model.head.packed)

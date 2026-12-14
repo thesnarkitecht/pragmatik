@@ -11,6 +11,7 @@ from hexa.comm import Comm
 from hexa.deepseek41.generate import TextDecoder
 from hexa.deepseek41.model import load_text
 from hexa.deepseek41.revision import ENGINE_REVISION
+from hexa.deepseek41.snapshot import identify
 
 
 def main():
@@ -37,6 +38,10 @@ def main():
     if not mx.all(builds == builds[0]).item():
         raise RuntimeError("All ranks must run the same DeepSeek kernel revision")
     root = Path(a.checkpoint).expanduser()
+    checkpoint_id = mx.array(list(identify(root).model_id.encode()), dtype=mx.int32)
+    releases = comm.gather(checkpoint_id)
+    if not mx.all(releases == releases[0]).item():
+        raise RuntimeError("DeepSeek ranks selected different snapshots")
     mx.set_cache_limit(512 * 1024**2)
     limit = mx.device_info()["max_recommended_working_set_size"]
     # Establish residency before loading slices so macOS does not compress early layers

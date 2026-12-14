@@ -10,29 +10,32 @@ from mlx_vlm.models.deepseek_v41.config import ModelConfig
 from mlx_vlm.models.deepseek_v41.fakequant import fake_quant_fp8_ue8m0 as quant
 from mlx_vlm.models.deepseek_v41.language import DeepseekV41Attention
 
-from hexa.deepseek41.kernels import head_logits
+from hexa.deepseek41.attention import prepare_queries, finish_attention
 from hexa.deepseek41.model import dense_tensor
 from hexa.ernie.st import Checkpoint
 
 
 def measure(attn, layer, width):
     def grouped(x, y):
-        low = attn.q_norm(head_logits(quant(x), attn.wq_a.weight).astype(x.dtype))
-        return low, head_logits(quant(low), attn.wq_b.weight).astype(x.dtype), head_logits(quant(y), attn.wo_b.weight).astype(y.dtype)
+        low, query, kv = prepare_queries(attn, mx.split(x, width, axis=1))
+        outputs = finish_attention(attn, mx.split(y, width, axis=2))
+        return low, query, kv, mx.concatenate(outputs, axis=1)
 
     def scalar(x, y):
         low = attn.q_norm(attn.wq_a(quant(x)))
-        return low, attn.wq_b(quant(low)), attn.wo_b(quant(y))
+        kv = attn.kv_norm(attn.wkv(quant(x)))
+        inner = attn.wo_a(y).transpose(0, 2, 1, 3).flatten(-2)
+        return low, attn.wq_b(quant(low)), kv, attn.wo_b(quant(inner))
 
     def separate(x, y):
-        per_token = [scalar(x[:, i:i+1], y[:, i:i+1]) for i in range(width)]
+        per_token = [scalar(x[:, i:i+1], y[:, :, i:i+1]) for i in range(width)]
         return [mx.concatenate(vectors, axis=1) for vectors in zip(*per_token)]
 
     samples = [[], []]
     elements = 0
     for example in range(12):
         x = mx.random.normal((1, width, attn.wq_a.weight.shape[1])).astype(mx.bfloat16)
-        y = mx.random.normal((1, width, attn.wo_b.weight.shape[1])).astype(mx.bfloat16)
+        y = mx.random.normal((1, attn.o_groups, width, attn.wo_a.weight.shape[-1])).astype(mx.bfloat16)
         mx.eval(x, y)
         for expected, actual in zip(separate(x, y), grouped(x, y)):
             if not mx.array_equal(expected.view(mx.uint16), actual.view(mx.uint16)).item():
@@ -56,10 +59,13 @@ def main():
     cfg = ModelConfig.from_dict(json.loads((args.checkpoint / "config.json").read_bytes()))
     for layer in (0, 17, 39):
         attn = DeepseekV41Attention(cfg, layer)
-        for field in ("wq_a", "wq_b", "wo_b", "q_norm"):
-            getattr(attn, field).weight = dense_tensor(checkpoint, f"layers.{layer}.attn.{field}.weight")
-        mx.eval(attn.wq_a.weight, attn.wq_b.weight, attn.wo_b.weight, attn.q_norm.weight)
-        for width in (3, 4, 6):
+        for field in ("wq_a", "wq_b", "wkv", "wo_a", "wo_b", "q_norm", "kv_norm"):
+            value = dense_tensor(checkpoint, f"layers.{layer}.attn.{field}.weight")
+            if field == "wo_a":
+                value = value.reshape(cfg.o_groups, cfg.o_lora_rank, -1)
+            getattr(attn, field).weight = value
+            mx.eval(value)
+        for width in (2, 3, 4, 6):
             measure(attn, layer, width)
 
 

@@ -3,23 +3,31 @@
 import hashlib
 import json
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import mlx.core as mx
 import mlx.nn as nn
 from tokenizers import Tokenizer
 
+from .snapshot import identify
 from .kernels import DecodeMoE, NativeHead, WeightedSwiGLU
 
 
-MODEL_ID = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-ENCODING_SHA256 = "13231c592e958fb39e2af6001dae69d90e7a36b265702b9b390236fb387599e2"
 SERVING_PROFILES = ("reference", "native", "compiled", "verified2", "verified3", "adaptive", "verified5")
 BENCHMARK_PROFILES = (*SERVING_PROFILES, "verified3_phases", "verified3_attention_only",
                       "verified3_control", "verified3_ungrouped", "fused", "dspark1", "dspark3", "dspark5")
 DRAFT_WIDTHS = {"dspark1": 1, "dspark3": 3, "dspark5": 5, "verified2": 2, "verified3": 3,
                 "verified3_phases": 3, "verified3_attention_only": 3, "verified3_control": 3, "verified3_ungrouped": 3,
                 "verified5": 5, "adaptive": 3}
+
+
+def stop_drafting(accepted, width, *, row_parallel):
+    """Estimate the break-even acceptance over recent completed verification rounds."""
+    if row_parallel:
+        # Ordinary four-rank decoding pays for 80 collectives per token. Give the
+        # verifier three rounds before switching on a run of near-total rejection.
+        return len(accepted) >= 3 and sum(accepted[-3:]) <= 1
+    return accepted[-1] == 0 or (len(accepted) >= 2 and sum(accepted[-2:]) < width)
 
 
 class TextDecoder:
@@ -36,23 +44,29 @@ class TextDecoder:
         self.expert_blocks = [layer.ffn for layer in model.layers]
         self.distributed = any(hasattr(block, "comm") or hasattr(block.switch_mlp, "comm")
                                for block in self.expert_blocks)
+        self.row_parallel = hasattr(self.expert_blocks[0], "routed_rows")
         self.decode_blocks = None
         self.switches = [getattr(layer.ffn.switch_mlp, "local", layer.ffn.switch_mlp) for layer in model.layers]
         self.reference = [switch.activation for switch in self.switches]
         self.fused = [WeightedSwiGLU(a.limit) for a in self.reference]
-        root = Path(root)
+        self.load_tokenizer(self.root)
+
+    def load_tokenizer(self, root):
+        snapshot = identify(root)
+        self.model_id = snapshot.model_id
         tokenizer = (root / "tokenizer.json").read_bytes()
         if hashlib.sha256(tokenizer).hexdigest() != "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b":
-            raise ValueError("Unrecognized DeepSeek 1017 tokenizer")
+            raise ValueError("Unrecognized DeepSeek V4.1 tokenizer")
         self.tokenizer = Tokenizer.from_buffer(tokenizer)
         self.eos = json.loads((root / "config.json").read_bytes())["eos_token_id"]
         path = root / "encoding" / "encoding.py"
         source = path.read_bytes()
-        if hashlib.sha256(source).hexdigest() != ENCODING_SHA256:
-            raise ValueError("Unrecognized DeepSeek 1017 prompt encoder")
+        if hashlib.sha256(source).hexdigest() != snapshot.encoder_sha256:
+            raise ValueError("Unrecognized DeepSeek V4.1 prompt encoder")
         encoding = ModuleType("pragmatik_pinned_deepseek_encoding")
         exec(compile(source, str(path), "exec"), encoding.__dict__)
         self.encode_messages = encoding.encode_messages
+        self.tokenize_prompt = getattr(encoding, "tokenize_prompt", None)
 
     def set_profile(self, name):
         if name not in BENCHMARK_PROFILES:
@@ -80,6 +94,9 @@ class TextDecoder:
 
     def prompt_ids(self, messages):
         prompt = self.encode_messages(messages, thinking_mode="chat")
+        if self.tokenize_prompt is not None:
+            # 1214 distinguishes template controls from identical text supplied by a user.
+            return self.tokenize_prompt(prompt, SimpleNamespace(backend_tokenizer=self.tokenizer))
         return self.tokenizer.encode(prompt, add_special_tokens=False).ids
 
     def prefill_chunk(self, chunk, cache, capture, intermediate):
@@ -138,7 +155,8 @@ class TextDecoder:
             target = self.model
             if self.profile == "adaptive" or self.profile.startswith("verified"):
                 from .verify import VerifiedTarget
-                group_attention = not self.distributed and self.profile not in ("verified3_control", "verified3_ungrouped")
+                supported = not self.distributed or self.row_parallel
+                group_attention = supported and self.profile not in ("verified3_control", "verified3_ungrouped")
                 target = VerifiedTarget(self.model, grouped_attention=group_attention,
                                         group_boundaries=group_attention and self.profile != "verified3_attention_only")
             draft = self.draft
@@ -163,8 +181,7 @@ class TextDecoder:
                         rounds = len(accepted)
                         left_in_round = accepted[-1] + 1
                     left_in_round -= 1
-                    if left_in_round == 0 and (accepted[-1] == 0 or
-                                               (rounds >= 2 and sum(accepted[-2:]) < width)):
+                    if left_in_round == 0 and stop_drafting(accepted, width, row_parallel=self.row_parallel):
                         # The verifier committed the anchor and accepted prefix. The last
                         # emitted bonus is the next ordinary input at this round boundary.
                         logits = self.model(mx.array([[token]], dtype=mx.int32), cache=cache).logits

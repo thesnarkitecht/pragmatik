@@ -16,6 +16,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class CLITests(unittest.TestCase):
+    def test_new_deepseek_release_selects_its_own_checkpoint(self):
+        with patch("hexa.adapters.subprocess.run") as run:
+            status = main(["serve", "deepseek-1214", "--hostfile", "four.json",
+                           "--checkout", str(ROOT), "--worker", "venv/bin/python"])
+        self.assertEqual(status, 0)
+        args = run.call_args.args[0]
+        self.assertEqual(args[args.index("--checkpoint") + 1], "~/models/DeepSeek-V4.1-Flash-1214")
+        self.assertEqual(args[args.index("--serve") + 1], "8214")
+        self.assertEqual(args[args.index("--layout") + 1], "rows")
+
     def test_deepseek_cluster_launch_selects_adaptive_row_sharding(self):
         with patch("hexa.adapters.subprocess.run") as run:
             status = main(["serve", "deepseek", "--hostfile", "four.json", "--checkout", str(ROOT),

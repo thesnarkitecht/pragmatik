@@ -53,14 +53,15 @@ def _head_kernel():
         ensure_row_contiguous=True, source="""
             const uint lane = thread_index_in_simdgroup;
             const uint row = 4u * (threadgroup_position_in_grid.x * 8u + simdgroup_index_in_threadgroup);
+            const uint g = threadgroup_position_in_grid.y;
             float acc[STATES][4] = {};
             // Four values per lane in the same order as the FP32 vocabulary projection.
             for (uint col = lane * 4u; col < WIDTH; col += 128u) {
                 float4 v[STATES];
                 for (uint s = 0; s < STATES; s++)
-                    v[s] = *((device const float4 *)(x + s * WIDTH + col));
+                    v[s] = *((device const float4 *)(x + (g * STATES + s) * WIDTH + col));
                 for (uint r = 0; r < 4; r++) {
-                    bfloat4 raw = *((device const bfloat4 *)(weight + (row + r) * WIDTH + col));
+                    bfloat4 raw = *((device const bfloat4 *)(weight + (g * VOCAB + row + r) * WIDTH + col));
                     float4 w = float4(raw);
                     for (uint s = 0; s < STATES; s++)
                         for (uint j = 0; j < 4; j++) acc[s][r] += w[j] * v[s][j];
@@ -70,7 +71,7 @@ def _head_kernel():
                 for (uint r = 0; r < 4; r++) {
                     for (ushort stride = 16; stride > 0; stride >>= 1)
                         acc[s][r] += simd_shuffle_down(acc[s][r], stride);
-                    if (lane == 0) logits[s * VOCAB + row + r] = acc[s][r];
+                    if (lane == 0) logits[(g * STATES + s) * VOCAB + row + r] = acc[s][r];
                 }
         """)
 
@@ -85,6 +86,19 @@ def head_logits(x, weight):
                           template=[("WIDTH", width), ("STATES", states), ("VOCAB", n)],
                           grid=(n // 32 * 256, 1, 1), threadgroup=(256, 1, 1),
                           output_shapes=[(*x.shape[:-1], n)], output_dtypes=[mx.float32])[0]
+
+
+def group_logits(x, weight):
+    """Share each output group's weights across positions, with singleton reductions."""
+    groups, n, width = weight.shape
+    states = x.shape[2]
+    if (weight.dtype != mx.bfloat16 or x.shape != (1, groups, states, width)
+            or not 1 <= states <= 6 or width % 128 or n % 32):
+        raise ValueError("Expected aligned BF16 groups with one to six states")
+    return _head_kernel()(inputs=[x.astype(mx.float32), weight],
+                          template=[("WIDTH", width), ("STATES", states), ("VOCAB", n)],
+                          grid=(n // 32 * 256, groups, 1), threadgroup=(256, 1, 1),
+                          output_shapes=[(1, groups, states, n)], output_dtypes=[mx.float32])[0].astype(x.dtype)
 
 
 class NativeHead(nn.Module):
